@@ -73,6 +73,20 @@ const stub = `
       create: (o) => window.open(o.url, '_blank'),
     },
     windows: { create: (o) => console.log('windows.create', o) },
+    permissions: (() => {
+      // Copperline's site starts without access, so the tracker shows the "Allow" banner.
+      const granted = new Set(['https://careers.northwind.example/*', 'https://jobs.brightleaf.example/*', 'https://tidewave.example/*', 'https://orbit.example/*']);
+      const ls = [];
+      const ev = { addListener: (f) => ls.push(f) };
+      return {
+        contains: async ({ origins = [] }) => origins.every((o) => granted.has(o)),
+        request: async ({ origins = [] }) => { origins.forEach((o) => granted.add(o)); ls.forEach((f) => f()); return true; },
+        remove: async ({ origins = [] }) => { origins.forEach((o) => granted.delete(o)); ls.forEach((f) => f()); return true; },
+        getAll: async () => ({ origins: [...granted], permissions: [] }),
+        onAdded: ev,
+        onRemoved: ev,
+      };
+    })(),
   };
 })();
 </script>`;

@@ -31,6 +31,22 @@
       <button class="primary">Save settings</button>
       <span id="saved" class="muted" role="status" hidden>Settings saved</span>
     </div>
+    <section class="field divided">
+      <span>Backup</span>
+      <small>Save your positions, todos, sessions, streak and settings to a file on your computer. Restore it here, after a reinstall or on another computer.</small>
+      <div class="actions">
+        <button type="button" id="backup-export">Export everything</button>
+        <button type="button" id="backup-restore">Restore from file</button>
+        <input id="backup-file" type="file" accept=".json,application/json" hidden>
+      </div>
+      <div id="restore-banner" class="banner" role="status" hidden>
+        <p id="restore-text"></p>
+        <div class="banner-actions">
+          <button type="button" id="restore-cancel">Cancel</button>
+          <button type="button" id="restore-confirm" class="primary">Replace my data</button>
+        </div>
+      </div>
+    </section>
   </form>
   <script type="module" src="js/options.js"></script>
 </body>

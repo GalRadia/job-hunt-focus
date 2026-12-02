@@ -4,7 +4,7 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readdirSync, existsSync, mkdtempSync, rmSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -61,8 +61,8 @@ const dynamicRules = () => worker.evaluate(() => chrome.declarativeNetRequest.ge
 
 async function finalUrl(url) {
   const page = await browser.newPage();
-  try { await page.goto(url, { waitUntil: 'load', timeout: 10000 }); } catch { /* the redirect can abort the original navigation */ }
-  await wait(300);
+  try { await page.goto(url, { waitUntil: 'load', timeout: 10000 }); } catch { /* a blocked navigation fails, then the extension opens blocked.html */ }
+  for (let i = 0; i < 10 && !page.url().startsWith('chrome-extension://'); i++) await wait(100);
   const u = page.url();
   await page.close();
   return u;
@@ -81,34 +81,39 @@ async function stopFocus() {
   await popup.close();
 }
 
+/** Starts Chrome for Testing with the unpacked extension in `dir`; returns the temp profile path. */
+async function launch(dir) {
+  const profile = mkdtempSync(join(tmpdir(), 'jhf-e2e-'));
+  browser = await puppeteer.launch({
+    executablePath: findChrome(),
+    headless: true,
+    userDataDir: profile,
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: [
+      `--disable-extensions-except=${dir}`,
+      `--load-extension=${dir}`,
+      `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
+      '--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable',
+      '--no-first-run',
+    ],
+  });
+  const target = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/js/background.js'), { timeout: 15000 });
+  extId = new URL(target.url()).host;
+  worker = await target.worker();
+  return profile;
+}
+
 describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
   let profile;
 
   before(async () => {
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
     port = server.address().port;
-    profile = mkdtempSync(join(tmpdir(), 'jhf-e2e-'));
-    browser = await puppeteer.launch({
-      executablePath: findChrome(),
-      headless: true,
-      userDataDir: profile,
-      ignoreDefaultArgs: ['--disable-extensions'],
-      args: [
-        `--disable-extensions-except=${extPath}`,
-        `--load-extension=${extPath}`,
-        `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
-        '--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable',
-        '--no-first-run',
-      ],
-    });
-    const target = await browser.waitForTarget((t) => t.type() === 'service_worker' && t.url().endsWith('/js/background.js'), { timeout: 15000 });
-    extId = new URL(target.url()).host;
-    worker = await target.worker();
+    profile = await launch(extPath);
   });
 
   after(async () => {
     await browser?.close();
-    server.close();
     rmSync(profile, { recursive: true, force: true });
   });
 
@@ -207,7 +212,71 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
     await page.close();
   });
 
-  test('posting checks: closed detection, and the security guards hold', async () => {
+  test('without site access, watched postings are flagged, not fetched, and the tracker offers access', async () => {
+    await setStore({ positions: [{ id: 'open', company: 'Acme', title: 'open', status: 'applied', watch: true, signals: [], updatedAt: Date.now(), url: 'http://jobs.acme-e2e.com/open' }] });
+    hits.length = 0;
+    const page = await extPage('tracker.html');
+    await page.click('#check-now');
+    await page.waitForFunction(() => document.getElementById('check-now').textContent.startsWith('Checked'), { timeout: 20000 });
+    assert.equal((await getStore('positions'))[0].checkError, 'Allow access to check this posting');
+    assert.ok(!hits.includes('jobs.acme-e2e.com/open'), 'no access, no request');
+    await page.waitForSelector('#access-banner:not([hidden])');
+    assert.match(await page.$eval('#access-text', (e) => e.textContent), /1 job site/);
+    await page.close();
+  });
+
+  test('web pages cannot load the blocked page (not web-accessible, so the extension cannot be detected)', async () => {
+    const page = await browser.newPage();
+    await page.goto('http://attacker.example/', { waitUntil: 'load' });
+    const loaded = await page.evaluate((u) => fetch(u).then(() => true, () => false), `chrome-extension://${extId}/blocked.html`);
+    assert.equal(loaded, false);
+    await page.close();
+  });
+
+  test('restore a backup from the options page', async () => {
+    const { toBackup } = await import('../extension/js/backup.js');
+    const { DEFAULTS } = await import('../extension/js/types.js');
+    const file = join(tmpdir(), `jhf-backup-${Date.now()}.json`);
+    const todos = [{ id: 'b1', text: 'From the backup', done: false }];
+    writeFileSync(file, toBackup({ settings: { ...DEFAULTS.settings, dailyGoal: 9 }, todos, sessions: [], positions: [], history: { '2026-01-01': 2 } }));
+    const page = await extPage('options.html');
+    await (await page.$('#backup-file')).uploadFile(file);
+    await page.waitForSelector('#restore-banner:not([hidden])');
+    assert.match(await page.$eval('#restore-text', (e) => e.textContent), /0 positions, 1 todo, 0 sessions and 1 day of history/);
+    await page.click('#restore-confirm');
+    await page.waitForFunction(() => document.getElementById('restore-text').textContent.startsWith('Restored'));
+    assert.equal((await getStore('settings')).dailyGoal, 9);
+    assert.deepEqual(await getStore('todos'), todos);
+    assert.equal(await page.$eval('#dailyGoal', (e) => e.value), '9', 'the form shows the restored settings');
+    await page.close();
+    rmSync(file, { force: true });
+  });
+
+  test('the background worker is still responsive afterwards', async () => {
+    assert.equal(await worker.evaluate(() => 1 + 1), 2);
+  });
+});
+
+// Site access is granted per site through a Chrome prompt that a test can't click, so this suite runs a copy
+// of the extension that has access to every site, as if the user had allowed all of them.
+describe('posting checks with site access granted', { timeout: 120000 }, () => {
+  let profile, dir;
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'jhf-ext-'));
+    cpSync(extPath, dir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
+    manifest.host_permissions = ['<all_urls>'];
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest));
+    profile = await launch(dir);
+  });
+
+  after(async () => {
+    await browser?.close();
+    for (const d of [profile, dir]) rmSync(d, { recursive: true, force: true });
+  });
+
+  test('closed detection, and the security guards hold', async () => {
     const base = { company: 'Acme', status: 'applied', watch: true, signals: [], updatedAt: Date.now() };
     const mk = (id, url) => ({ ...base, id, title: id, url });
     await setStore({
@@ -227,10 +296,12 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
     await page.click('#check-now'); // also proves the background accepts messages from the tracker tab
     await page.waitForFunction(() => document.getElementById('check-now').textContent.startsWith('Checked'), { timeout: 60000 });
     const took = Date.now() - t0;
+    assert.equal(await page.$eval('#access-banner', (e) => e.hidden), true, 'no access banner when every site is allowed');
     await page.close();
 
     const byId = Object.fromEntries((await getStore('positions')).map((p) => [p.id, p]));
     assert.equal(byId.open.status, 'applied');
+    assert.equal(byId.open.checkError, undefined);
     assert.equal(byId.closed.status, 'closed', 'closing phrase detected');
     assert.equal(byId.gone.status, 'closed', 'HTTP 404 means the posting is gone');
     assert.equal(byId.hostile.status, 'applied', 'hostile markup parsed without hanging');
@@ -246,8 +317,6 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
     assert.equal(byId.redirect.status, 'applied', 'a redirect to a private address is not read');
     assert.ok(byId.closed.signals[0].unseen, 'closing creates an unseen update');
   });
-
-  test('the background worker is still responsive afterwards', async () => {
-    assert.equal(await worker.evaluate(() => 1 + 1), 2);
-  });
 });
+
+after(() => server.close());

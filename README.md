@@ -17,12 +17,13 @@ A Chrome extension that keeps you focused while job hunting. It blocks distracti
     - write a reflection when a position is rejected, answering "what would I do better next time?". Moving a row to Rejected opens this box for you.
   - **Lessons from rejections.** Every reflection is collected below the table, so you can spot patterns across rejections.
   - **Linked todos in the popup** show which position they belong to and open it in the tracker.
-  - **Export to CSV** for backup. Exports are Excel-safe and keep Hebrew text intact.
-  - **Closed-posting detection.** Postings you watch are re-checked in the background (every 3 hours by default). A posting that's taken down is marked Closed and you get a notification.
+  - **Export to CSV.** Exports are Excel-safe and keep Hebrew text intact.
+  - **Closed-posting detection.** Postings you watch are re-checked in the background (every 3 hours by default). A posting that's taken down is marked Closed and you get a notification. Chrome asks you to allow each job site once, so the extension never has access to sites you didn't choose.
 - **Todo list** for everything else on your plate.
 - **Daily goal and streak.** Finished to-dos and positions moved to Applied count toward a daily target, and the streak grows on every day you hit it.
 - **Tab sessions.** Save a window of tabs under a name and reopen it later.
 - **A focus page instead of a dead end.** A blocked site shows how much time is left, your progress and your next to-dos.
+- **Backup and restore.** Settings can export everything (positions, todos, sessions, streak, settings) to one file and restore it after a reinstall or on another computer.
 - **Private.** All data stays in `chrome.storage.local`. There are no accounts, and the only network requests are the posting checks you turn on. See [PRIVACY.md](PRIVACY.md).
 
 ![Application tracker](store/screenshots/2-tracker.png)
@@ -35,14 +36,15 @@ A Chrome extension that keeps you focused while job hunting. It blocks distracti
 ## Tech
 
 - Manifest V3 with a module service worker
-- `declarativeNetRequest` dynamic rules for blocking
+- `declarativeNetRequest` block rules plus `webNavigation`, so blocking needs no site access and no web-accessible page
+- Optional host permissions, requested per site when you watch a posting
 - `chrome.alarms`, `chrome.storage`, `contextMenus` and `notifications`
 - TypeScript compiled by plain `tsc`, with no bundler and no framework
 - A dependency-free CSV parser and exporter, and regex-based posting checks that run in the MV3 service worker
 - Unit tests with `node:test`, plus end-to-end tests with Puppeteer. The end-to-end tests load the real extension into Chrome for Testing and use a local fake internet to cover:
-  - blocking and allowlist redirects
-  - CSV import and posting checks
-  - the security guards: no requests to local-network addresses, hostile pages can't stall the worker, the blocked page can't be framed
+  - blocking in both modes
+  - CSV import, backup restore and posting checks, with and without site access
+  - the security guards: no requests to local-network addresses, hostile pages can't stall the worker, websites can't load or frame extension pages
 - CI runs both on GitHub Actions and builds a store-ready `.zip`.
 
 Posting checks read the page's HTML without running its JavaScript. Pages that load their content with JavaScript, or block automated requests (LinkedIn often does), show an error in the tracker instead of a wrong status.
@@ -74,7 +76,7 @@ npm run build
 Compress-Archive -Path extension\* -DestinationPath job-hunt-focus.zip -Force
 ```
 
-Store screenshots and the promo tile are in `store/screenshots/`. Regenerate them with `npm run preview` plus `node tools/screenshots.mjs`. The privacy policy is [PRIVACY.md](PRIVACY.md).
+Store screenshots and the promo tile are in `store/screenshots/`. Regenerate them with `npm run preview` plus `node tools/screenshots.mjs`. The privacy policy is [PRIVACY.md](PRIVACY.md), and the security model is [SECURITY.md](SECURITY.md).
 
 ## License
 

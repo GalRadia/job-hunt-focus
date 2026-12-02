@@ -1,7 +1,7 @@
 import { get, set, addJobFromTab, markSeen } from './storage.js';
 import { buildRules, RULE_ID } from './rules.js';
 import { minutesLeft } from './dom.js';
-import { htmlToLines, isClosed, isPublicWebUrl, newSignal, MAX_HTML } from './jobs.js';
+import { htmlToLines, isClosed, isPublicWebUrl, newSignal, originPattern, MAX_HTML, NEEDS_ACCESS } from './jobs.js';
 import type { Phase, Timer } from './types.js';
 
 const IDLE: Timer = { phase: 'idle', endsAt: 0 };
@@ -85,8 +85,21 @@ async function checkPostings(): Promise<number> {
   if (checking) return 0;
   checking = true;
   try {
-    const due = (await get('positions'))
-      .filter((p) => p.watch && p.url && (p.status === 'saved' || p.status === 'applied'))
+    const watched = (await get('positions')).filter((p) => p.watch && p.url && (p.status === 'saved' || p.status === 'applied'));
+    // Site access is granted per site from the tracker. Postings without it are flagged, not fetched,
+    // and don't take a slot from the ones that can be checked.
+    const noAccess = new Set<string>();
+    for (const p of watched) {
+      const origin = originPattern(p.url);
+      if (origin && !(await chrome.permissions.contains({ origins: [origin] }))) noAccess.add(p.id);
+    }
+    if (noAccess.size) {
+      const positions = await get('positions');
+      for (const p of positions) if (noAccess.has(p.id)) p.checkError = NEEDS_ACCESS;
+      await set('positions', positions);
+    }
+    const due = watched
+      .filter((p) => !noAccess.has(p.id))
       .sort((a, b) => (a.lastChecked ?? 0) - (b.lastChecked ?? 0))
       .slice(0, 30);
     for (const [i, d] of due.entries()) {
@@ -153,6 +166,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!job) return false;
   job.then((r) => sendResponse(r ?? true), (e) => sendResponse({ error: String(e) }));
   return true; // keep the channel open for the async response
+});
+
+// The block rule leaves Chrome's error page; swap it for ours. Only in a focus session, so pages blocked by
+// other extensions (ad blockers raise the same error) aren't taken over.
+chrome.webNavigation.onErrorOccurred.addListener(async (d) => {
+  if (d.frameId !== 0 || d.error !== 'net::ERR_BLOCKED_BY_CLIENT') return;
+  if ((await get('timer')).phase !== 'focus') return;
+  await chrome.tabs.update(d.tabId, { url: chrome.runtime.getURL('blocked.html') });
 });
 
 // Edited lists/mode should take effect mid-session; a new interval re-schedules the watch.

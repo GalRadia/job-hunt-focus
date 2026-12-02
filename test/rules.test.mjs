@@ -19,13 +19,13 @@ test('cleanDomain: punycode for non-English domains, junk rejected', () => {
   assert.equal(cleanDomain('  youtube.com  '), 'youtube.com');
 });
 
-test('blocklist: one redirect rule with cleaned, de-duplicated domains', () => {
+test('blocklist: one block rule with cleaned, de-duplicated domains', () => {
   const [r, ...rest] = buildRules('blocklist', ['youtube.com', 'https://www.youtube.com/', 'reddit.com', '']);
   assert.equal(rest.length, 0);
   assert.equal(r.id, RULE_ID);
   assert.deepEqual(r.condition.requestDomains, ['youtube.com', 'reddit.com']);
   assert.deepEqual(r.condition.resourceTypes, ['main_frame']);
-  assert.equal(r.action.redirect.extensionPath, '/blocked.html');
+  assert.deepEqual(r.action, { type: 'block' }, 'a plain block needs no site access, unlike a redirect');
 });
 
 test('blocklist: empty list produces no rules', () => {

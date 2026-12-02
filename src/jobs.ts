@@ -35,6 +35,21 @@ export function isPublicWebUrl(s: string | undefined): boolean {
   return true;
 }
 
+/** "https://jobs.acme.com/x?y" -> "https://jobs.acme.com/*", the site-access pattern a posting check needs.
+ *  '' for anything that isn't a public web URL, so a check is never granted access to a local address. */
+export function originPattern(url: string | undefined): string {
+  if (!isPublicWebUrl(url)) return '';
+  const u = new URL(url!);
+  return `${u.protocol}//${u.hostname}/*`; // no port: match patterns without one cover every port
+}
+
+export const NEEDS_ACCESS = 'Allow access to check this posting';
+
+/** The distinct site-access patterns the watched postings need. */
+export function watchedOrigins(positions: Position[]): string[] {
+  return [...new Set(positions.filter((p) => p.watch).map((p) => originPattern(p.url)).filter(Boolean))];
+}
+
 const SITE = /^(linkedin|indeed(\.com)?|glassdoor|greenhouse|lever|workday|comeet|ashby|alljobs|drushim|careers?|jobs?|job board)$/i;
 
 /** "Senior Frontend Engineer | Wix | LinkedIn" -> { title: 'Senior Frontend Engineer', company: 'Wix' } */

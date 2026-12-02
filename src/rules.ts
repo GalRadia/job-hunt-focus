@@ -18,7 +18,9 @@ export function cleanDomain(input: string): string {
 
 export function buildRules(mode: Mode, domains: string[]): chrome.declarativeNetRequest.Rule[] {
   const list = [...new Set(domains.map(cleanDomain).filter(Boolean))];
-  const action = { type: 'redirect', redirect: { extensionPath: '/blocked.html' } } as const;
+  // A plain block needs no site access (a redirect would). The background then swaps the error page for
+  // blocked.html, so the page doesn't have to be web-accessible and sites can't detect the extension.
+  const action = { type: 'block' } as const;
 
   if (mode === 'blocklist') {
     if (!list.length) return []; // an empty requestDomains array is rejected by Chrome

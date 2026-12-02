@@ -127,6 +127,7 @@ button.del:hover { color: var(--danger); }
 .numbers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .page .actions { display: flex; align-items: center; gap: 12px; }
 .page .actions button { padding: 10px 22px; }
+.page .divided { border-top: 1px solid var(--line); padding-top: 22px; }
 @media (max-width: 480px) { .numbers { grid-template-columns: 1fr; } }
 
 /* ---------- blocked page ---------- */

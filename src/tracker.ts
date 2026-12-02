@@ -1,6 +1,6 @@
 import { get, set, addPosition, updatePosition, markSeen, addTodo, toggleTodo, removeTodo, deletePosition } from './storage.js';
 import { parseCsv, importRows, toCsv } from './csv.js';
-import { newPosition, newSignal, safeUrl, skillTodos } from './jobs.js'; // safeUrl also guards rendered links
+import { newPosition, newSignal, safeUrl, skillTodos, originPattern, watchedOrigins, NEEDS_ACCESS } from './jobs.js'; // safeUrl also guards rendered links
 import { el, $, ago } from './dom.js';
 import { STATUSES, STATUS_LABEL, type Position, type Status, type Todo } from './types.js';
 
@@ -65,6 +65,7 @@ function deleteButton(p: Position) {
     }
     expanded.delete(p.id);
     await deletePosition(p.id);
+    await releaseUnused();
     await rerender();
   };
   return b;
@@ -111,7 +112,14 @@ function row(p: Position, mine: Todo[]) {
     el('td', {}, el('input', {
       type: 'checkbox', className: 'check', checked: p.watch && !!p.url, disabled: !p.url,
       ariaLabel: `Check the posting for ${p.title}`, title: p.url ? 'Check this posting in the background' : 'Add a posting link to check it',
-      onchange: (e: Event) => updatePosition(p.id, { watch: (e.target as HTMLInputElement).checked }),
+      onchange: async (e: Event) => {
+        const box = e.target as HTMLInputElement;
+        const origin = originPattern(p.url);
+        // request() must be the first await: Chrome only shows the prompt during the click.
+        if (box.checked && origin && !(await chrome.permissions.request({ origins: [origin] }))) { box.checked = false; return; }
+        await updatePosition(p.id, { watch: box.checked, checkError: undefined });
+        if (!box.checked) await releaseUnused();
+      },
     })),
     el('td', {}, deleteButton(p)),
   );
@@ -202,6 +210,7 @@ async function render(force = false) {
   $('empty').hidden = positions.length > 0;
   document.querySelector<HTMLElement>('.table-wrap')!.hidden = positions.length === 0;
   $('filters').hidden = positions.length === 0;
+  await renderAccess();
 }
 
 /** For the user's own structural actions (expand, add/remove todo): save typed text, rebuild now, restore focus. */
@@ -220,6 +229,39 @@ function chip(label: string, n: number, status: Status | null) {
 
 document.addEventListener('focusout', () => setTimeout(() => pendingRender && render(), 0));
 chrome.storage.onChanged.addListener((c) => (c.positions || c.todos) && render());
+
+// ---------- site access for posting checks ----------
+
+let missingOrigins: string[] = [];
+
+/** Watched postings whose site hasn't been allowed yet: saved from the popup or right-click menu, imported,
+ *  or from before access became per site. One click allows them all. */
+async function renderAccess() {
+  const origins = watchedOrigins(await get('positions'));
+  missingOrigins = [];
+  for (const o of origins) if (!(await chrome.permissions.contains({ origins: [o] }))) missingOrigins.push(o);
+  const n = missingOrigins.length;
+  $('access-text').textContent = `To check ${n === 1 ? 'a watched posting' : 'watched postings'} for you, Job Hunt Focus needs access to ${n === 1 ? '1 job site' : `${n} job sites`}. It only reads those posting pages.`;
+  $('access-banner').hidden = n === 0;
+}
+
+/** Gives back access to sites no watched posting needs any more. */
+async function releaseUnused() {
+  const needed = new Set(watchedOrigins(await get('positions')));
+  const { origins = [] } = await chrome.permissions.getAll();
+  const unused = origins.filter((o) => !needed.has(o));
+  if (unused.length) await chrome.permissions.remove({ origins: unused });
+}
+
+$('access-allow').onclick = async () => {
+  if (!missingOrigins.length || !(await chrome.permissions.request({ origins: missingOrigins }))) return;
+  const positions = await get('positions');
+  for (const p of positions) if (p.checkError === NEEDS_ACCESS) p.checkError = undefined;
+  await set('positions', positions);
+};
+
+chrome.permissions.onAdded.addListener(() => void renderAccess());
+chrome.permissions.onRemoved.addListener(() => void renderAccess());
 
 // ---------- toolbar ----------
 

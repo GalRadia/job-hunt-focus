@@ -115,3 +115,15 @@ test('statusFromText maps free text in English and Hebrew', () => {
   assert.equal(statusFromText(''), undefined);
   assert.equal(statusFromText('???'), undefined);
 });
+
+test('originPattern: per-site access pattern, never for local addresses', async () => {
+  const { originPattern, watchedOrigins } = await import('../extension/js/jobs.js');
+  assert.equal(originPattern('https://jobs.Acme.com/x/1?ref=li#top'), 'https://jobs.acme.com/*');
+  assert.equal(originPattern('http://careers.example.com:8080/a'), 'http://careers.example.com/*', 'no port in match patterns');
+  for (const bad of [undefined, '', 'javascript:alert(1)', 'http://127.0.0.1/x', 'http://router.local/', 'https://user:pw@acme.com/']) {
+    assert.equal(originPattern(bad), '', String(bad));
+  }
+  const p = (url, watch = true) => ({ url, watch });
+  assert.deepEqual(watchedOrigins([p('https://a.com/1'), p('https://a.com/2'), p('https://b.com/1', false), p('http://10.0.0.1/'), p(undefined)]),
+    ['https://a.com/*']);
+});

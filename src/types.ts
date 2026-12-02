@@ -43,6 +43,18 @@ export interface Settings {
   watchEveryMin: number;
 }
 
+/** [min, max] for each numeric setting: the options form and backup restore both clamp to these. */
+export const LIMITS = {
+  focusMin: [1, 240],
+  breakMin: [1, 120],
+  dailyGoal: [1, 50],
+  watchEveryMin: [30, 1440],
+} as const satisfies Partial<Record<keyof Settings, readonly [number, number]>>;
+
+export function clamp(n: number, [min, max]: readonly [number, number]): number {
+  return Math.min(max, Math.max(min, Math.round(n) || min));
+}
+
 export interface Store {
   settings: Settings;
   timer: Timer;

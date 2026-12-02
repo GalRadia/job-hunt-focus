@@ -19,8 +19,6 @@ coverage/
 # ---- Private notes (local only) ----
 # Chrome Web Store dashboard notes: publisher info, review history, drafts
 CHROMEWEBSTORE.md
-# Security model and residual risks
-SECURITY.md
 # Instructions for the AI coding assistant
 CLAUDE.md
 CLAUDE.local.md
