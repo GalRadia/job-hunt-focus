@@ -58,6 +58,12 @@ async function extPage(file) {
 const getStore = (key) => worker.evaluate(async (k) => (await chrome.storage.local.get(k))[k], key);
 const setStore = (obj) => worker.evaluate(async (o) => chrome.storage.local.set(o), obj);
 const dynamicRules = () => worker.evaluate(() => chrome.declarativeNetRequest.getDynamicRules());
+/** The timer is saved before the rule is applied, so poll until `n` rules are in place (max 3 s). */
+async function rulesWhen(n) {
+  let rules = await dynamicRules();
+  for (let i = 0; i < 30 && rules.length !== n; i++) { await wait(100); rules = await dynamicRules(); }
+  return rules;
+}
 
 async function finalUrl(url) {
   const page = await browser.newPage();
@@ -145,12 +151,12 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
     await settingsWith({ mode: 'blocklist', blocklist: ['videos-e2e.com', 'social-e2e.com'] });
     assert.match(await finalUrl('http://videos-e2e.com/'), /^http:\/\/videos-e2e\.com/, 'open before the session');
     await startFocus();
-    assert.equal((await dynamicRules()).length, 1);
+    assert.equal((await rulesWhen(1)).length, 1);
     assert.match(await finalUrl('http://videos-e2e.com/watch?v=1'), new RegExp(`^chrome-extension://${extId}/blocked\\.html`));
     assert.match(await finalUrl('http://www.social-e2e.com/'), /blocked\.html/, 'subdomains are blocked too');
     assert.match(await finalUrl('http://jobs-e2e.com/'), /^http:\/\/jobs-e2e\.com/, 'other sites stay open');
     await stopFocus();
-    assert.equal((await dynamicRules()).length, 0);
+    assert.equal((await rulesWhen(0)).length, 0);
     assert.match(await finalUrl('http://videos-e2e.com/'), /^http:\/\/videos-e2e\.com/, 'open again after the session');
   });
 
@@ -166,7 +172,7 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
   test('a malformed block-list entry does not disable blocking', async () => {
     await settingsWith({ blocklist: ['bad domain.com', 'exa_mple.com', 'videos-e2e.com'] });
     await startFocus();
-    const [rule] = await dynamicRules();
+    const [rule] = await rulesWhen(1);
     assert.deepEqual(rule.condition.requestDomains, ['videos-e2e.com']);
     assert.match(await finalUrl('http://videos-e2e.com/'), /blocked\.html/);
     await stopFocus();
