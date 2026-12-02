@@ -14,7 +14,7 @@
     "test:e2e": "tsc && node --test --test-concurrency=1 e2e/*.e2e.mjs"
   },
   "devDependencies": {
-    "@types/chrome": "^0.3.7",
+    "@types/chrome": "^0.3.9",
     "puppeteer-core": "^25.19.0",
     "typescript": "^7.0.2"
   }
