@@ -79,7 +79,10 @@ export async function updatePosition(id: string, patch: Partial<Position>, signa
   const p = positions.find((x) => x.id === id);
   if (!p) return;
   // shortcut: moving away from Applied doesn't un-count it; fine for a daily nudge, revisit if goals get stricter
-  if (patch.status === 'applied' && p.status !== 'applied') bumpToday(history, 1);
+  if (patch.status === 'applied' && p.status !== 'applied') {
+    bumpToday(history, 1);
+    if (!p.appliedOn && !patch.appliedOn) p.appliedOn = dayKey(new Date()); // fills the Applied column and the stats
+  }
   if (patch.status && patch.status !== p.status) p.updatedAt = Date.now();
   Object.assign(p, patch);
   if (signal) p.signals = [signal, ...p.signals].slice(0, 10);

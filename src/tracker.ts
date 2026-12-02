@@ -1,6 +1,8 @@
 import { get, set, addPosition, updatePosition, markSeen, addTodo, toggleTodo, removeTodo, deletePosition } from './storage.js';
 import { parseCsv, importRows, toCsv } from './csv.js';
-import { newPosition, newSignal, safeUrl, skillTodos, originPattern, watchedOrigins, NEEDS_ACCESS } from './jobs.js'; // safeUrl also guards rendered links
+import { newPosition, newSignal, safeUrl, skillTodos, originPattern, watchedOrigins, needsFollowUp, NEEDS_ACCESS, FOLLOW_UP } from './jobs.js'; // safeUrl also guards rendered links
+import { classifyEmail, matchPosition, cleanEmail, worthSuggesting, MEANING } from './mail.js';
+import { stats } from './stats.js';
 import { el, $, ago } from './dom.js';
 import { STATUSES, STATUS_LABEL, type Position, type Status, type Todo } from './types.js';
 
@@ -9,6 +11,7 @@ let filter = (params.get('status') as Status | null) ?? null;
 let pendingRows: string[][] | null = null;
 const highlight = new Set<string>(); // positions with unseen updates when this page was opened
 const expanded = new Set<string>(params.getAll('open')); // open details rows; ?open=<id> deep-links from the popup
+let followUpDays = 7; // from settings, read on each render
 
 // ---------- debounced text saves ----------
 
@@ -75,11 +78,17 @@ function latest(p: Position) {
   if (p.checkError) return el('span', { className: 'warn', textContent: p.checkError, title: 'The posting check failed. The status was not changed.' });
   const s = p.signals[0];
   if (!s) return el('span', { className: 'muted', textContent: p.lastChecked ? `Checked ${ago(p.lastChecked)}` : '' });
-  return el('span', {}, s.text, el('span', { className: 'muted', textContent: `  ${ago(s.at)}` }));
+  const suggest = s.suggest && worthSuggesting(p.status, s.suggest) ? s.suggest : undefined;
+  return el('span', {}, s.text, el('span', { className: 'muted', textContent: `  ${ago(s.at)}` }),
+    suggest ? el('button', {
+      className: 'small-btn apply', textContent: `Move to ${STATUS_LABEL[suggest]}`,
+      onclick: async () => { await updatePosition(p.id, { status: suggest }, newSignal('manual', `Moved to ${STATUS_LABEL[suggest]}`)); await rerender(); },
+    }) : '');
 }
 
 function summary(p: Position, mine: Todo[]): string {
   const parts: string[] = [];
+  if (p.interviewAt && p.interviewAt > Date.now()) parts.push(`Interview ${new Date(p.interviewAt).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`);
   if (p.notes) parts.push('Has notes');
   if (mine.length) parts.push(`${mine.filter((t) => t.done).length} of ${mine.length} todos done`);
   if (p.reflection) parts.push('Reflection added');
@@ -105,7 +114,11 @@ function row(p: Position, mine: Todo[]) {
     el('td', {}, el('div', { className: 'role' },
       cellInput(p, 'title', 'Role'),
       safeUrl(p.url) ? el('a', { href: safeUrl(p.url)!, target: '_blank', rel: 'noopener noreferrer', className: 'open-link', textContent: 'Open posting' }) : '',
-      note ? el('span', { className: `row-note${p.status === 'rejected' && !p.reflection ? ' nudge' : ''}`, textContent: note }) : '')),
+      note ? el('span', { className: `row-note${p.status === 'rejected' && !p.reflection ? ' nudge' : ''}`, textContent: note }) : '',
+      needsFollowUp(p, mine, Date.now(), followUpDays) ? el('button', {
+        className: 'chip follow-up', textContent: `No news for ${followUpDays}+ days. Add a follow-up todo`,
+        onclick: async () => { await addTodo(`${FOLLOW_UP} ${p.company || p.title}`, undefined, p.id); await rerender(); },
+      }) : '')),
     el('td', {}, statusSelect(p)),
     el('td', { className: 'muted', textContent: p.appliedOn ?? '' }),
     el('td', { className: 'latest' }, latest(p)),
@@ -162,15 +175,83 @@ function detailsRow(p: Position, mine: Todo[]) {
   return el('tr', { className: 'details' }, el('td', { colSpan: 8 }, el('div', { className: 'details-grid' },
     el('section', { className: 'detail-block' },
       el('h3', { textContent: 'Notes' }),
-      textBox(p, 'notes', `Notes for ${p.title}`, 'Contacts, interview dates, salary range, anything worth remembering')),
+      textBox(p, 'notes', `Notes for ${p.title}`, 'Salary range, questions to ask, anything worth remembering')),
     p.status === 'rejected' || p.reflection
       ? el('section', { className: 'detail-block reflection' },
         el('h3', { textContent: 'What would I do better next time?' }),
         textBox(p, 'reflection', `Reflection for ${p.title}`,
           'How far did it get? What went well? What would you prepare or do differently next time?'))
       : '',
+    interviewBlock(p),
     todoBlock(p, mine),
   )));
+}
+
+/** Reads the stored contact first: the row may be stale while the cursor stays in the table. */
+async function setContact(id: string, field: 'name' | 'email', value: string) {
+  const contact = { ...(await get('positions')).find((x) => x.id === id)?.contact, [field]: value || undefined };
+  await updatePosition(id, { contact: contact.name || contact.email ? contact : undefined });
+}
+
+/** "2026-12-03T10:00" in local time, as a datetime-local input wants it. */
+function localInput(ts: number | undefined): string {
+  if (!ts) return '';
+  const d = new Date(ts - new Date(ts).getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+}
+
+function interviewBlock(p: Position) {
+  const when = el('input', {
+    type: 'datetime-local', id: `interview-${p.id}`, value: localInput(p.interviewAt), ariaLabel: `Interview date for ${p.title}`,
+    onchange: () => updatePosition(p.id, { interviewAt: when.value ? new Date(when.value).getTime() : undefined }),
+  });
+  const name = el('input', {
+    type: 'text', value: p.contact?.name ?? '', placeholder: 'Name', ariaLabel: `Contact name for ${p.title}`, autocomplete: 'off' as const,
+    onchange: () => setContact(p.id, 'name', name.value.trim().slice(0, 200)),
+  });
+  const email = el('input', {
+    type: 'email', value: p.contact?.email ?? '', placeholder: 'Email', ariaLabel: `Contact email for ${p.title}`, autocomplete: 'off' as const,
+    onchange: () => {
+      const clean = cleanEmail(email.value);
+      email.setCustomValidity(email.value.trim() && !clean ? 'Enter an email address like name@company.com' : '');
+      if (email.reportValidity()) void setContact(p.id, 'email', clean);
+    },
+  });
+  const mail = cleanEmail(p.contact?.email); // only a validated address becomes a link
+  return el('section', { className: 'detail-block' },
+    el('h3', { textContent: 'Interview and contact' }),
+    el('label', { className: 'mini-field' }, el('span', { className: 'muted small', textContent: 'Interview' }), when),
+    el('span', { className: 'muted small', textContent: 'You get a reminder that morning and an hour before.' }),
+    el('label', { className: 'mini-field' }, el('span', { className: 'muted small', textContent: 'Contact' }), name, email),
+    mail ? el('a', { href: `mailto:${mail}`, className: 'open-link', textContent: `Email ${p.contact?.name || mail}` }) : '',
+  );
+}
+
+function bar(fraction: number, vertical = false) {
+  const fill = el('span', { className: 'bar-fill' });
+  fill.style[vertical ? 'height' : 'width'] = `${Math.round(Math.min(1, fraction) * 100)}%`;
+  return el('span', { className: `bar${vertical ? ' vertical' : ''}` }, fill);
+}
+
+function renderStats(positions: Position[]) {
+  const s = stats(positions, Date.now());
+  $('stats').hidden = s.reached.applied === 0;
+  if (s.reached.applied === 0) return;
+  const sent = s.weeks.reduce((a, w) => a + w.count, 0);
+  const max = Math.max(1, ...s.weeks.map((w) => w.count));
+  const figure = (value: string, label: string) => el('div', { className: 'figure' }, el('strong', { textContent: value }), el('span', { className: 'muted small', textContent: label }));
+  $('stat-figures').replaceChildren(
+    figure(String(sent), 'applications in the last 8 weeks'),
+    figure(s.responseRate === null ? '–' : `${Math.round(s.responseRate * 100)}%`, 'got an answer'),
+    figure(s.medianDays === null ? '–' : `${s.medianDays} day${s.medianDays === 1 ? '' : 's'}`, 'typical wait for an answer'),
+  );
+  $('stat-weeks').replaceChildren(...s.weeks.map((w) => el('div', { className: 'week', title: `${w.count} sent` },
+    el('span', { className: 'small', textContent: w.count ? String(w.count) : '' }),
+    bar(w.count / max, true),
+    el('span', { className: 'muted small', textContent: new Date(w.start).toLocaleDateString([], { day: 'numeric', month: 'short' }) }))));
+  const steps = [['Saved', s.reached.saved], ['Applied', s.reached.applied], ['Interview', s.reached.interview], ['Offer', s.reached.offer]] as const;
+  $('stat-funnel').replaceChildren(...steps.map(([label, n]) => el('div', { className: 'step' },
+    el('span', { textContent: label }), bar(n / Math.max(1, s.reached.saved)), el('strong', { textContent: String(n) }))));
 }
 
 function renderLessons(positions: Position[]) {
@@ -192,7 +273,8 @@ async function render(force = false) {
   // Don't rebuild the table under the user's cursor; catch up when they leave the cell.
   if (!force && document.activeElement?.closest('#rows')) { pendingRender = true; return; }
   pendingRender = false;
-  const [all, todos] = await Promise.all([get('positions'), get('todos')]);
+  const [all, todos, settings] = await Promise.all([get('positions'), get('todos'), get('settings')]);
+  followUpDays = settings.followUpDays;
   const positions = all.sort((a, b) => b.updatedAt - a.updatedAt);
   const count = (s: Status) => positions.filter((p) => p.status === s).length;
   const active = count('applied') + count('interview') + count('offer');
@@ -207,6 +289,7 @@ async function render(force = false) {
     return expanded.has(p.id) ? [row(p, mine), detailsRow(p, mine)] : [row(p, mine)];
   }));
   renderLessons(positions);
+  renderStats(positions);
   $('empty').hidden = positions.length > 0;
   document.querySelector<HTMLElement>('.table-wrap')!.hidden = positions.length === 0;
   $('filters').hidden = positions.length === 0;
@@ -279,6 +362,39 @@ $<HTMLFormElement>('add-form').onsubmit = async (e) => {
   else $<HTMLInputElement>('add-url').setCustomValidity('A position with this link is already in your tracker.');
 };
 $<HTMLInputElement>('add-url').oninput = (e) => (e.target as HTMLInputElement).setCustomValidity('');
+
+// ---------- paste an email ----------
+
+$('mail-toggle').onclick = () => {
+  const f = $('mail-form');
+  f.hidden = !f.hidden;
+  if (!f.hidden) $('mail-text').focus();
+};
+
+$<HTMLFormElement>('mail-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $<HTMLTextAreaElement>('mail-text').value.slice(0, 20_000);
+  const from = $<HTMLInputElement>('mail-from').value;
+  const positions = (await get('positions')).filter((p) => p.status !== 'closed');
+  const c = classifyEmail('', text);
+  if (!c) {
+    $('mail-result').replaceChildren("This doesn't read like a reply about an application: an interview invitation, a rejection, an offer or a confirmation.");
+    return;
+  }
+  const match = matchPosition({ from, subject: '', text }, positions);
+  const select = el('select', { ariaLabel: 'Position this email is about' },
+    el('option', { value: '', textContent: 'Choose the position' }),
+    ...positions.map((p) => el('option', { value: p.id, textContent: `${p.company || p.title}, ${p.title}`, selected: p.id === match?.id })));
+  const apply = el('button', { type: 'button', className: 'primary', textContent: `Move to ${STATUS_LABEL[c.status]}` });
+  apply.onclick = async () => {
+    if (!select.value) return select.focus();
+    await updatePosition(select.value, { status: c.status }, newSignal('email', `Moved to ${STATUS_LABEL[c.status]} after an email`));
+    $<HTMLFormElement>('mail-form').reset();
+    $('mail-result').replaceChildren(`Done. The position is now ${STATUS_LABEL[c.status]}.`);
+  };
+  $('mail-result').replaceChildren(
+    el('span', { textContent: `Looks like ${MEANING[c.status]}${match ? '' : '. Which position is it about?'}` }), select, apply);
+};
 
 $('check-now').onclick = async () => {
   const b = $<HTMLButtonElement>('check-now');

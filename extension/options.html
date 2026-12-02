@@ -27,10 +27,27 @@
       <small>Postings you're watching are checked in the background and marked Closed when they're taken down.</small>
       <input id="watchEveryMin" type="number" min="30" max="1440" step="30" style="max-width: 180px">
     </label>
+    <label class="field"><span>Suggest a follow-up after (days)</span>
+      <small>An application with no news for this long is highlighted in the tracker, with a one-click follow-up todo.</small>
+      <input id="followUpDays" type="number" min="2" max="60" style="max-width: 180px">
+    </label>
     <div class="actions">
       <button class="primary">Save settings</button>
       <span id="saved" class="muted" role="status" hidden>Settings saved</span>
     </div>
+    <section id="gmail" class="field divided" hidden>
+      <span>Replies from Gmail</span>
+      <small>Looks for replies from the companies you applied to and suggests the matching status, like an interview invitation, a rejection or an offer.
+        Only the sender, subject and a short preview of those emails are read, on your computer. Nothing is kept except the suggested update, and a status only changes when you apply it.</small>
+      <div class="actions">
+        <button type="button" id="gmail-connect" class="primary">Connect Gmail</button>
+        <button type="button" id="gmail-disconnect" hidden>Disconnect</button>
+        <span id="gmail-status" class="muted" role="status"></span>
+      </div>
+      <label class="field"><span>Check Gmail every (minutes)</span>
+        <input id="mailEveryMin" type="number" min="30" max="1440" step="30" style="max-width: 180px">
+      </label>
+    </section>
     <section class="field divided">
       <span>Backup</span>
       <small>Save your positions, todos, sessions, streak and settings to a file on your computer. Restore it here, after a reinstall or on another computer.</small>

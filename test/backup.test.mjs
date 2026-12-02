@@ -9,9 +9,11 @@ const sample = {
   sessions: [{ id: 's1', name: 'Morning', urls: ['https://jobs.example/1'], savedAt: 1 }],
   positions: [{
     id: 'p1', company: 'Acme', title: 'Engineer', url: 'https://jobs.acme.example/1', status: 'applied', appliedOn: '2026-11-01',
-    notes: 'Call Monday', updatedAt: 5, watch: true, lastChecked: 4, signals: [{ at: 3, source: 'manual', text: 'Moved to Applied', unseen: true }],
+    notes: 'Call Monday', updatedAt: 5, watch: true, lastChecked: 4, signals: [{ at: 3, source: 'email', text: 'Email from acme.example looks like an offer', unseen: true, suggest: 'offer' }],
+    interviewAt: 1800000000000, contact: { name: 'Dana', email: 'dana@acme.example' },
   }],
   history: { '2026-11-01': 3 },
+  mail: { lastCheck: 9, seenIds: ['m1', 'm2'] },
 };
 
 test('backup round trip keeps everything', () => {
@@ -35,7 +37,8 @@ test('hostile backup: bad URLs, wrong types, huge values and prototype keys are 
       todos: [{ id: 't', text: 'x', url: 'javascript:alert(1)' }, { id: 't', text: 'duplicate id' }, { text: 'no id' }, 'junk'],
       sessions: [{ id: 's', name: 'x', urls: ['javascript:alert(1)', 'data:text/html,hi'] }],
       positions: [
-        { id: 'p', company: 'A'.repeat(5000), title: 'T', url: 'javascript:alert(1)', status: 'hacked', watch: 'yes', signals: [{ at: 1, source: 'evil', text: 'hi' }, null] },
+        { id: 'p', company: 'A'.repeat(5000), title: 'T', url: 'javascript:alert(1)', status: 'hacked', watch: 'yes', signals: [{ at: 1, source: 'evil', text: 'hi', suggest: 'hacked' }, null],
+          interviewAt: 'soon', contact: { email: 'javascript:alert(1)//@x', name: 42 } },
         { id: 'q', company: '', title: '' },
       ],
       history: { '2026-01-01': 2, PROTO: 5, 'bad key': 1, '2026-01-02': -4, '2026-01-03': 'x' },
@@ -56,6 +59,9 @@ test('hostile backup: bad URLs, wrong types, huge values and prototype keys are 
   assert.equal(p.status, 'saved');
   assert.equal(p.watch, false);
   assert.deepEqual(p.signals, [{ at: 1, source: 'manual', text: 'hi', unseen: false }]);
+  assert.equal(p.interviewAt, undefined);
+  assert.equal(p.contact, undefined, 'an invalid contact email is dropped, so it never becomes a mailto: link');
+  assert.deepEqual(data.mail, { lastCheck: 0, seenIds: [] });
   assert.deepEqual(data.history, { '2026-01-01': 2, '2026-01-02': 0 });
   assert.equal(Object.getPrototypeOf(data.history), Object.prototype);
   assert.equal({}.polluted, undefined);

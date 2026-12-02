@@ -1,4 +1,4 @@
-import type { Position, Signal, Status } from './types.js';
+import type { Position, Signal, Status, Todo } from './types.js';
 
 export function newSignal(source: Signal['source'], text: string, unseen = false): Signal {
   return { at: Date.now(), source, text, unseen };
@@ -201,4 +201,15 @@ export function statusFromText(s: string): Status | undefined {
   const t = s.trim();
   if (!t) return undefined;
   return STATUS_WORDS.find(([, r]) => r.test(t))?.[0];
+}
+
+export const FOLLOW_UP = 'Follow up with';
+
+/** An application with no news for `days`: no status change, no update and no finished linked todo since.
+ *  Quiet while a follow-up todo is still open. */
+export function needsFollowUp(p: Position, linked: Todo[], now: number, days: number): boolean {
+  if (p.status !== 'applied') return false;
+  if (linked.some((t) => !t.done && t.text.startsWith(FOLLOW_UP))) return false;
+  const last = Math.max(p.updatedAt, p.signals[0]?.at ?? 0, ...linked.map((t) => t.doneAt ?? 0));
+  return now - last >= days * 86_400_000;
 }

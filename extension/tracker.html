@@ -14,6 +14,7 @@
         <p id="summary" class="muted"></p>
       </div>
       <div class="toolbar">
+        <button id="mail-toggle">Paste an email</button>
         <button id="check-now">Check postings now</button>
         <button id="import-btn">Import CSV</button>
         <input id="import-file" type="file" accept=".csv,text/csv" hidden>
@@ -27,6 +28,15 @@
       <input id="add-title" type="text" placeholder="Role" aria-label="Role" required>
       <input id="add-url" type="url" placeholder="Posting link (optional)" aria-label="Posting link">
       <button class="primary">Add</button>
+    </form>
+
+    <form id="mail-form" class="mail-paste" hidden>
+      <input id="mail-from" type="text" placeholder="Sender's address (optional), e.g. jobs@company.com" aria-label="Sender's address">
+      <textarea id="mail-text" rows="5" placeholder="Paste the email: subject and text" aria-label="Email text" required></textarea>
+      <div class="mail-actions">
+        <button class="primary">Check email</button>
+        <p id="mail-result" role="status"></p>
+      </div>
     </form>
 
     <div id="import-banner" class="banner" role="status" hidden>
@@ -54,6 +64,15 @@
         <tbody id="rows"></tbody>
       </table>
     </div>
+
+    <section id="stats" class="lessons stats" hidden>
+      <h2>Progress</h2>
+      <div id="stat-figures" class="figures"></div>
+      <div class="stat-charts">
+        <div><h3 class="muted small">Applications per week</h3><div id="stat-weeks" class="weeks"></div></div>
+        <div><h3 class="muted small">How far they got</h3><div id="stat-funnel" class="funnel"></div></div>
+      </div>
+    </section>
 
     <section id="lessons" class="lessons" hidden>
       <h2>Lessons from rejections</h2>

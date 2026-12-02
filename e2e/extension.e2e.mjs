@@ -252,6 +252,46 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
     rmSync(file, { force: true });
   });
 
+  test('paste an email: classified, matched to its position, applied as a status change', async () => {
+    await setStore({ positions: [
+      { id: 'acme', company: 'Acme', title: 'Frontend Engineer', status: 'applied', watch: false, signals: [], updatedAt: 1, url: 'https://careers.acme-e2e.com/1' },
+      { id: 'other', company: 'Northwind', title: 'Designer', status: 'applied', watch: false, signals: [], updatedAt: 2 },
+    ] });
+    const page = await extPage('tracker.html');
+    await page.click('#mail-toggle');
+    await page.type('#mail-from', 'Dana <dana@acme-e2e.com>');
+    await page.type('#mail-text', 'Hi! We would like to schedule a call with you about the Frontend Engineer role.');
+    await page.click('#mail-form button.primary');
+    await page.waitForSelector('#mail-result select');
+    assert.match(await page.$eval('#mail-result', (e) => e.textContent), /interview invitation/);
+    assert.equal(await page.$eval('#mail-result select', (e) => e.value), 'acme', 'matched by the sender domain');
+    await page.click('#mail-result button');
+    await page.waitForFunction(() => document.getElementById('mail-result').textContent.startsWith('Done'));
+    const acme = (await getStore('positions')).find((p) => p.id === 'acme');
+    assert.equal(acme.status, 'interview');
+    assert.equal(acme.signals[0].source, 'email');
+    assert.ok(!JSON.stringify(acme).includes('schedule a call'), 'the email text is not stored');
+    await page.close();
+  });
+
+  test('interview reminders are scheduled and follow the date', async () => {
+    const at = Date.now() + 3 * 3600_000;
+    await setStore({ positions: [{ id: 'iv', company: 'Acme', title: 'Engineer', status: 'interview', watch: false, signals: [], updatedAt: 1, interviewAt: at }] });
+    const alarms = async () => (await worker.evaluate(() => chrome.alarms.getAll())).filter((a) => a.name.startsWith('interview-'));
+    let found = [];
+    for (let i = 0; i < 30 && !found.length; i++) { await wait(100); found = await alarms(); }
+    assert.deepEqual(found.map((a) => [a.name, a.scheduledTime]), [['interview-soon:iv', at - 3600_000]]);
+    await setStore({ positions: [] });
+    for (let i = 0; i < 30 && found.length; i++) { await wait(100); found = await alarms(); }
+    assert.deepEqual(found, [], 'removed with the position');
+  });
+
+  test('Gmail stays hidden until a real OAuth client is configured', async () => {
+    const page = await extPage('options.html');
+    assert.equal(await page.$eval('#gmail', (e) => e.hidden), true);
+    await page.close();
+  });
+
   test('the background worker is still responsive afterwards', async () => {
     assert.equal(await worker.evaluate(() => 1 + 1), 2);
   });

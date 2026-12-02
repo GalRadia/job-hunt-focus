@@ -1,7 +1,7 @@
 // Preview server for UI work and store screenshots, no extension install needed.
 // Serves extension/ with a fake in-memory `chrome` API (seeded with sample data) injected into each page,
 // and store/ as-is.  usage: npm run preview  ->  http://127.0.0.1:5179/popup.html
-// Query flags on extension pages: ?focus  ?break  ?empty
+// Query flags on extension pages: ?focus  ?break  ?empty  ?access (a watched site without access)
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { join, extname, normalize } from 'node:path';
@@ -38,10 +38,12 @@ const stub = `
       const sig = (source, text, ago, unseen = false) => ({ at: now - ago, source, text, unseen });
       const pos = (id, company, title, status, extra = {}) => ({ id, company, title, status, watch: true, signals: [], updatedAt: now - Number(id) * h, ...extra });
       return [
-        pos('1', 'Northwind Labs', 'Senior Frontend Engineer', 'interview', { url: 'https://careers.northwind.example/1', appliedOn: '2026-11-02', signals: [sig('manual', 'Moved to Interview', 5 * h)], notes: 'Tech interview Thursday 10:00' }),
+        pos('1', 'Northwind Labs', 'Senior Frontend Engineer', 'interview', { url: 'https://careers.northwind.example/1', appliedOn: '2026-11-02', signals: [sig('manual', 'Moved to Interview', 5 * h)], notes: 'Tech interview: system design and React',
+          interviewAt: (() => { const d = new Date(now + 24 * h); d.setHours(10, 0, 0, 0); return d.getTime(); })(), contact: { name: 'Maya Cohen', email: 'maya@northwind.example' } }),
         pos('2', 'Brightleaf', 'Product Engineer', 'closed', { url: 'https://jobs.brightleaf.example/2', appliedOn: '2026-10-28', lastChecked: now - h, signals: [sig('page', 'Posting closed', h, true)] }),
-        pos('3', 'Tidewave', 'Full Stack Developer', 'applied', { url: 'https://tidewave.example/careers/3', appliedOn: '2026-11-10', lastChecked: now - 2 * h }),
-        pos('4', 'Copperline', 'React Developer', 'applied', { url: 'https://jobs.copperline.example/react', appliedOn: '2026-11-12', checkError: 'The page returned HTTP 403' }),
+        pos('3', 'Tidewave', 'Full Stack Developer', 'applied', { url: 'https://tidewave.example/careers/3', appliedOn: '2026-11-10', lastChecked: now - 2 * h,
+          signals: [{ ...sig('email', 'Email from tidewave.example looks like an interview invitation. Move to Interview?', 2 * h, true), suggest: 'interview' }] }),
+        pos('4', 'Copperline', 'React Developer', 'applied', { url: 'https://jobs.copperline.example/react', appliedOn: '2026-11-12', checkError: 'The page returned HTTP 403', updatedAt: now - 10 * 24 * h }),
         pos('5', 'Halcyon Security', 'Software Engineer, Web', 'rejected', { appliedOn: '2026-10-20', signals: [sig('import', 'Imported as Rejected', 30 * h)],
           reflection: 'Got to the technical round. I rushed the system design question and skipped clarifying requirements.\\nNext time: ask about scale and constraints first, and practice two design problems out loud before the interview.' }),
         pos('6', 'Ledgerly', 'Frontend Team Lead', 'offer', { appliedOn: '2026-10-15', signals: [sig('manual', 'Moved to Offer', 20 * h, true)] }),
@@ -64,18 +66,25 @@ const stub = `
         if (m.type === 'start') await chrome.storage.local.set({ timer: { phase: 'focus', endsAt: Date.now() + 25 * 60000 } });
         if (m.type === 'stop') await chrome.storage.local.set({ timer: { phase: 'idle', endsAt: 0 } });
         if (m.type === 'check-postings') { await new Promise((r) => setTimeout(r, 800)); return 4; }
+        if (m.type === 'check-mail') { await new Promise((r) => setTimeout(r, 800)); return 1; }
       },
       openOptionsPage: () => console.log('openOptionsPage'),
       getURL: (p) => '/' + p,
+      getManifest: () => ({ oauth2: { client_id: 'preview.apps.googleusercontent.com' } }),
     },
     tabs: {
       query: async () => [{ title: 'Platform Engineer at Brightleaf | Careers', url: 'https://jobs.brightleaf.example/9' }, { url: 'chrome://newtab' }],
       create: (o) => window.open(o.url, '_blank'),
     },
     windows: { create: (o) => console.log('windows.create', o) },
+    identity: {
+      getAuthToken: async () => ({ token: 'preview' }),
+      removeCachedAuthToken: async () => {},
+    },
     permissions: (() => {
-      // Copperline's site starts without access, so the tracker shows the "Allow" banner.
+      // Every sample site is allowed; ?access leaves Copperline's out, to show the tracker's "Allow" banner.
       const granted = new Set(['https://careers.northwind.example/*', 'https://jobs.brightleaf.example/*', 'https://tidewave.example/*', 'https://orbit.example/*']);
+      if (!qs.has('access')) granted.add('https://jobs.copperline.example/*');
       const ls = [];
       const ev = { addListener: (f) => ls.push(f) };
       return {

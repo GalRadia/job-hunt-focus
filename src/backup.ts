@@ -1,10 +1,11 @@
 import { DEFAULTS, LIMITS, STATUSES, clamp, type Store, type Settings, type Position, type Todo, type Session, type Signal } from './types.js';
 import { safeUrl } from './jobs.js';
+import { cleanEmail } from './mail.js';
 import { cleanDomain } from './rules.js';
 
 /** Everything worth keeping. The timer is runtime state and isn't backed up. */
 export type BackupData = Omit<Store, 'timer'>;
-export const BACKUP_KEYS = ['settings', 'todos', 'sessions', 'positions', 'history'] as const satisfies readonly (keyof BackupData)[];
+export const BACKUP_KEYS = ['settings', 'todos', 'sessions', 'positions', 'history', 'mail'] as const satisfies readonly (keyof BackupData)[];
 export const MAX_BACKUP_BYTES = 5_000_000;
 const APP = 'job-hunt-focus';
 
@@ -25,6 +26,7 @@ function settings(v: unknown): Settings {
   const o = obj(v) ?? {};
   const s = structuredClone(DEFAULTS.settings);
   if (o.mode === 'blocklist' || o.mode === 'allowlist') s.mode = o.mode;
+  if (typeof o.mailOn === 'boolean') s.mailOn = o.mailOn;
   for (const k of ['blocklist', 'allowlist'] as const) {
     if (Array.isArray(o[k])) s[k] = [...new Set(list(o[k], 500).map((d) => cleanDomain(str(d, 300) ?? '')).filter(Boolean))];
   }
@@ -39,7 +41,9 @@ function signal(v: unknown): Signal | undefined {
   const o = obj(v);
   const text = str(o?.text, 300);
   if (!o || !text) return undefined;
-  return { at: num(o.at) ?? 0, source: SOURCES.includes(o.source as Signal['source']) ? (o.source as Signal['source']) : 'manual', text, unseen: o.unseen === true };
+  const s: Signal = { at: num(o.at) ?? 0, source: SOURCES.includes(o.source as Signal['source']) ? (o.source as Signal['source']) : 'manual', text, unseen: o.unseen === true };
+  if (STATUSES.includes(o.suggest as Position['status'])) s.suggest = o.suggest as Position['status'];
+  return s;
 }
 
 function position(v: unknown): Position | undefined {
@@ -63,6 +67,12 @@ function position(v: unknown): Position | undefined {
   }
   const checked = num(o.lastChecked);
   if (checked !== undefined) p.lastChecked = checked;
+  const interviewAt = num(o.interviewAt);
+  if (interviewAt !== undefined) p.interviewAt = interviewAt;
+  const c = obj(o.contact);
+  const name = str(c?.name, 200);
+  const email = cleanEmail(str(c?.email, 320));
+  if (name || email) p.contact = { ...(name ? { name } : {}), ...(email ? { email } : {}) };
   return p;
 }
 
@@ -124,6 +134,10 @@ export function parseBackup(text: string): ParsedBackup {
     sessions: uniqueById(list(d.sessions, 500).map(session)),
     positions: uniqueById(list(d.positions, 5000).map(position)),
     history: history(d.history),
+    mail: {
+      lastCheck: num(obj(d.mail)?.lastCheck) ?? 0,
+      seenIds: list(obj(d.mail)?.seenIds, 300).map((x) => str(x, 100)).filter((x): x is string => !!x),
+    },
   };
   return {
     data,
