@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@types/chrome": "^0.3.7",
-    "puppeteer-core": "^25.18.0",
+    "puppeteer-core": "^25.19.0",
     "typescript": "^7.0.2"
   }
 }
