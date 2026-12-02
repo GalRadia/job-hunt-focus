@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Job Hunt Focus",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Stay focused while job hunting: site blocker, Pomodoro timer, application tracker with CSV import, daily goals and tab sessions.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -28,8 +28,7 @@
     "declarativeNetRequest",
     "webNavigation",
     "contextMenus",
-    "notifications",
-    "identity"
+    "notifications"
   ],
   "optional_host_permissions": [
     "http://*/*",
@@ -37,12 +36,6 @@
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-  },
-  "oauth2": {
-    "client_id": "REPLACE_WITH_CLIENT_ID.apps.googleusercontent.com",
-    "scopes": [
-      "https://www.googleapis.com/auth/gmail.readonly"
-    ]
   },
   "commands": {
     "toggle-focus": {

@@ -150,7 +150,7 @@ const DAY = 86_400_000;
  *  position. Reads only sender, subject and Gmail's short snippet; stores only the one-line update. */
 async function checkMail(): Promise<number> {
   const { mailOn } = await get('settings');
-  if (!mailOn || mailing) return 0;
+  if (!mailOn || mailing || !chrome.identity) return 0; // builds without the Gmail setup have no identity API
   mailing = true;
   try {
     const mail = await get('mail');

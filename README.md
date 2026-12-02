@@ -73,16 +73,47 @@ To load the extension:
 
 ### Gmail setup (optional)
 
-The Gmail section in Settings stays hidden until `extension/manifest.json` has a real OAuth client:
+The Gmail code ships, but the store build leaves it switched off: the Gmail section in Settings appears only when the manifest has the `identity` permission and a real OAuth client. To turn it on:
 1. In Google Cloud Console, create a project, enable the **Gmail API**, and set up the OAuth consent screen with the `gmail.readonly` scope. Add yourself as a test user.
-2. Create an OAuth client of type **Chrome extension** with the extension's ID, and put its client ID in `oauth2.client_id` in the manifest.
-3. For a stable ID, add the store's public key to the manifest as `"key"`. A public release needs Google's OAuth verification for this restricted scope.
+2. Create an OAuth client of type **Chrome extension** with the extension's ID.
+3. In `extension/manifest.json`, add `"identity"` to `permissions`, and add `"oauth2": { "client_id": "<your client ID>", "scopes": ["https://www.googleapis.com/auth/gmail.readonly"] }`.
+4. For a stable ID, add the store's public key to the manifest as `"key"`. A public release needs Google's OAuth verification for this restricted scope, plus the `identity` justification and data disclosure in the store dashboard.
 
 To regenerate the store screenshots, keep `npm run preview` running and run `node tools/screenshots.mjs`. It uses headless Chrome.
 
 ## Publishing
 
-The store package is the `extension/` folder, zipped. Every CI run builds it as an artifact, or build it locally:
+Releases are published by CI. Pushing a version tag runs the tests, then the `publish` job uploads that exact zip to the Chrome Web Store and submits it for review. Users get it automatically once Google approves it.
+
+Release routine:
+1. Bump `version` in `extension/manifest.json`. If permissions or what users see changed, update the store dashboard's listing and privacy tabs first.
+2. Commit and push, then tag: `git tag v0.4.1 && git push origin v0.4.1`. The tag must match the manifest version.
+3. Approve the `chrome-web-store` environment in the Actions run (if you require approval), then wait for Google's review email.
+
+One-time setup (the publish job uses Workload Identity Federation, so no Google key is stored in GitHub):
+1. In Google Cloud, with `PROJECT` as your project ID:
+   ```sh
+   gcloud services enable chromewebstore.googleapis.com iamcredentials.googleapis.com sts.googleapis.com --project PROJECT
+   gcloud iam service-accounts create cws-publisher --project PROJECT
+   gcloud iam workload-identity-pools create github --location global --project PROJECT
+   gcloud iam workload-identity-pools providers create-oidc github --location global --workload-identity-pool github --project PROJECT \
+     --issuer-uri https://token.actions.githubusercontent.com \
+     --attribute-mapping google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref \
+     --attribute-condition "assertion.repository=='GalRadia/job-hunt-focus' && assertion.ref.startsWith('refs/tags/v')"
+   gcloud iam service-accounts add-iam-policy-binding cws-publisher@PROJECT.iam.gserviceaccount.com --project PROJECT \
+     --role roles/iam.workloadIdentityUser \
+     --member "principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/GalRadia/job-hunt-focus"
+   ```
+   Only version-tag runs of this repository can get a token.
+2. In the Chrome Web Store Developer Dashboard, add `cws-publisher@PROJECT.iam.gserviceaccount.com` as the service account under **Account**.
+3. In the GitHub repository, under **Settings → Secrets and variables → Actions → Variables**, add:
+   - `CWS_PUBLISHER_ID`: from the dashboard's **Publisher → Settings**
+   - `CWS_ITEM_ID`: the 32-letter extension ID
+   - `CWS_SERVICE_ACCOUNT`: `cws-publisher@PROJECT.iam.gserviceaccount.com`
+   - `GCP_WIF_PROVIDER`: `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/github`
+4. Optional: under **Settings → Environments → chrome-web-store**, add yourself as a required reviewer, so every release waits for your click.
+
+To build the package locally instead:
 
 ```powershell
 npm run build

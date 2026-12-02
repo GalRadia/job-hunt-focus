@@ -41,9 +41,9 @@ $<HTMLFormElement>('form').onsubmit = async (e) => {
 
 // ---------- Gmail ----------
 
-// Shown only once a real OAuth client ID is in the manifest (see CLAUDE.md, "Gmail").
+// Shown only in builds with the Gmail setup: the identity permission and a real OAuth client ID (README, "Gmail setup").
 const clientId = chrome.runtime.getManifest().oauth2?.client_id ?? '';
-$('gmail').hidden = !clientId || clientId.startsWith('REPLACE_WITH');
+$('gmail').hidden = !chrome.identity || !clientId || clientId.startsWith('REPLACE_WITH');
 
 const gmailStatus = (text: string) => ($('gmail-status').textContent = text);
 
