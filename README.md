@@ -18,7 +18,7 @@ A Chrome extension that keeps you focused while job hunting. It blocks distracti
   - **Lessons from rejections.** Every reflection is collected below the table, so you can spot patterns across rejections.
   - **Linked todos in the popup** show which position they belong to and open it in the tracker.
   - **Export to CSV.** Exports are Excel-safe and keep Hebrew text intact.
-  - **Replies from email.** Paste a recruiter's email and the tracker recognizes an interview invitation, a rejection, an offer or a confirmation, in English or Hebrew, and finds the position it's about. Optionally, connect Gmail to have replies checked for you; it only ever *suggests* the new status.
+  - **Replies from email.** Paste a recruiter's email and the tracker recognizes an interview invitation, a rejection, an offer or a confirmation, in English or Hebrew, and finds the position it's about. **Scan Gmail** searches the Gmail you're signed in to in the browser (last 30 days by default): it moves positions forward (or to Rejected) and adds applications it finds in your email that you never tracked. No Google sign-in or setup.
   - **Interview reminders.** Add the interview date and the recruiter's contact to a position, and get a notification that morning and an hour before.
   - **Follow-up nudges.** An application with no news for a week (you choose how long) is highlighted, with a one-click follow-up todo.
   - **Progress.** Applications per week, how far they got, how many got an answer, and the typical wait.
@@ -43,7 +43,7 @@ A Chrome extension that keeps you focused while job hunting. It blocks distracti
 - Manifest V3 with a module service worker
 - `declarativeNetRequest` block rules plus `webNavigation`, so blocking needs no site access and no web-accessible page
 - Optional host permissions, requested per site when you watch a posting
-- `chrome.identity` with a read-only Gmail scope, for the optional Gmail replies
+- `chrome.scripting` with optional access to mail.google.com, to read Gmail search results for Scan Gmail
 - `chrome.alarms`, `chrome.storage`, `contextMenus` and `notifications`
 - TypeScript compiled by plain `tsc`, with no bundler and no framework
 - A dependency-free CSV parser and exporter, and regex-based posting checks that run in the MV3 service worker
@@ -71,13 +71,9 @@ To load the extension:
 2. Click **Load unpacked** and pick the `extension/` folder.
 3. After a rebuild, click the reload icon on the extension card.
 
-### Gmail setup (optional)
+### Scan Gmail
 
-The Gmail code ships, but the store build leaves it switched off: the Gmail section in Settings appears only when the manifest has the `identity` permission and a real OAuth client. To turn it on:
-1. In Google Cloud Console, create a project, enable the **Gmail API**, and set up the OAuth consent screen with the `gmail.readonly` scope. Add yourself as a test user.
-2. Create an OAuth client of type **Chrome extension** with the extension's ID.
-3. In `extension/manifest.json`, add `"identity"` to `permissions`, and add `"oauth2": { "client_id": "<your client ID>", "scopes": ["https://www.googleapis.com/auth/gmail.readonly"] }`.
-4. For a stable ID, add the store's public key to the manifest as `"key"`. A public release needs Google's OAuth verification for this restricted scope, plus the `identity` justification and data disclosure in the store dashboard.
+No setup: it reads the Gmail search results page in the browser's own session, so there's no Google Cloud project or OAuth client. The first click asks for access to mail.google.com. To scan a second signed-in account, put its address in Settings.
 
 To regenerate the store screenshots, keep `npm run preview` running and run `node tools/screenshots.mjs`. It uses headless Chrome.
 

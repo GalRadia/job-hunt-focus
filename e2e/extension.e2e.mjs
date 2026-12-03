@@ -4,6 +4,8 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer } from 'node:https';
+import { execFileSync } from 'node:child_process';
 import { readdirSync, existsSync, mkdtempSync, rmSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -48,6 +50,65 @@ const server = createServer((req, res) => {
   html(`<title>${host}</title><h1>Real site: ${host}</h1>`);
 });
 
+// ---------- fake Gmail ----------
+// mail.google.com is HSTS-preloaded, so it's served over HTTPS with a throwaway self-signed certificate (needs openssl;
+// the Gmail test is skipped without it). The page mimics Gmail's search results: rows render a moment after load,
+// "#search/.../p2" is the next page, and a page past the end says no messages matched.
+// Like Gmail: the date tooltip is localized (so it isn't parsed) and the message id carries the arrival time.
+const day = (d) => new Date(2026, 10, d, 10).getTime();
+const GMAIL_PAGES = [[
+  { id: 'k1', senders: [['Kobre & Kim Recruiting', 'no-reply@kobrekim-e2e.com']], subject: 'Thank you for your application',
+    snippet: 'Dear Gal, Thank you for your interest in the AI Engineer position at Kobre & Kim. Your application is currently being reviewed by the hiring team.', date: day(25) },
+  { id: 'm5', senders: [['LinkedIn', 'jobs-noreply@linkedin.com']], subject: 'Gal, your application was sent to Contoso', snippet: 'Your application was sent to Contoso', date: day(24) },
+  { id: 'm4', senders: [['Medium Daily', 'noreply@medium.com']], subject: 'Prepare for your next interview', snippet: '10 tips that will help', date: day(23) },
+  { id: 'm3', senders: [['Dana', 'dana@acme-e2e.com'], ['אני', 'gal@example.com']], subject: 'Next steps', snippet: "We'd love to schedule a call with you this week", date: day(22) },
+], [
+  { id: 'm2', senders: [['Northwind Labs', 'no-reply@greenhouse.io']], subject: 'Your application to Northwind Labs', snippet: 'Unfortunately, we have decided to move forward with other candidates.', date: day(21) },
+  { id: 'm1', senders: [['Northwind Careers via Greenhouse', 'no-reply@greenhouse.io']], subject: 'Thank you for applying to Data Analyst at Northwind Labs', snippet: 'We have received your application', date: day(20) },
+]];
+const gmailHtml = `<!doctype html><title>תוצאות חיפוש - gal@example.com - Gmail</title><div role="main"><table><tbody id="rows"></tbody></table></div><script>
+const pages = ${JSON.stringify(GMAIL_PAGES)};
+const tbody = document.getElementById('rows');
+function render() {
+  const n = Number((location.hash.match(/\\/p(\\d+)$/) || [0, 1])[1]);
+  tbody.replaceChildren();
+  setTimeout(() => {
+    const rows = pages[n - 1];
+    if (!rows) { tbody.innerHTML = '<tr><td class="TC">No messages matched your search.</td></tr>'; return; }
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      tr.className = 'zA';
+      tr.innerHTML = '<td>' + r.senders.map(([name, email]) => '<span class="yP" email="' + email + '" name="' + name + '">' + name + '</span>').join(', ') + '</td>'
+        + '<td><span class="bog"><span data-thread-id="#thread-f:' + r.id + '" data-legacy-last-message-id="' + (BigInt(r.date) << 20n).toString(16) + '">' + r.subject + '</span></span><span class="y2"> - ' + r.snippet + '</span></td>'
+        + '<td class="xW"><span title="יום ו׳, 20 בנוב׳ 2026, 10:00">20 בנוב׳</span></td>';
+      tbody.append(tr);
+    }
+  }, 300);
+}
+addEventListener('hashchange', render);
+render();
+</script>`;
+let gmailPort = 0;
+const gmailPaths = [];
+function startFakeGmail() {
+  const dir = mkdtempSync(join(tmpdir(), 'jhf-cert-'));
+  try {
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', join(dir, 'key.pem'), '-out', join(dir, 'cert.pem'),
+      '-days', '1', '-subj', '/CN=mail.google.com', '-addext', 'subjectAltName=DNS:mail.google.com'], { stdio: 'ignore' });
+  } catch {
+    return Promise.resolve();
+  }
+  const gmail = createHttpsServer({ key: readFileSync(join(dir, 'key.pem')), cert: readFileSync(join(dir, 'cert.pem')) }, (req, res) => {
+    gmailPaths.push(req.url);
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(gmailHtml);
+  });
+  rmSync(dir, { recursive: true, force: true });
+  return new Promise((r) => gmail.listen(0, '127.0.0.1', () => { gmailPort = gmail.address().port; gmail.unref(); r(); }));
+}
+
+await startFakeGmail();
+
 let browser, extId, worker;
 
 async function extPage(file) {
@@ -91,6 +152,7 @@ async function stopFocus() {
 async function launch(dir) {
   const profile = mkdtempSync(join(tmpdir(), 'jhf-e2e-'));
   browser = await puppeteer.launch({
+    acceptInsecureCerts: true, // the fake Gmail's self-signed certificate
     executablePath: findChrome(),
     headless: true,
     userDataDir: profile,
@@ -98,7 +160,7 @@ async function launch(dir) {
     args: [
       `--disable-extensions-except=${dir}`,
       `--load-extension=${dir}`,
-      `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
+      `--host-resolver-rules=${gmailPort ? `MAP mail.google.com 127.0.0.1:${gmailPort}, ` : ''}MAP * 127.0.0.1:${port}`,
       '--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable',
       '--no-first-run',
     ],
@@ -292,12 +354,6 @@ describe('Job Hunt Focus in a real Chrome', { timeout: 180000 }, () => {
     assert.deepEqual(found, [], 'removed with the position');
   });
 
-  test('Gmail stays hidden until a real OAuth client is configured', async () => {
-    const page = await extPage('options.html');
-    assert.equal(await page.$eval('#gmail', (e) => e.hidden), true);
-    await page.close();
-  });
-
   test('the background worker is still responsive afterwards', async () => {
     assert.equal(await worker.evaluate(() => 1 + 1), 2);
   });
@@ -362,6 +418,40 @@ describe('posting checks with site access granted', { timeout: 120000 }, () => {
     assert.ok(!hits.includes('router.local/secret'), 'local hostname never fetched');
     assert.equal(byId.redirect.status, 'applied', 'a redirect to a private address is not read');
     assert.ok(byId.closed.signals[0].unseen, 'closing creates an unseen update');
+  });
+
+  test('Scan Gmail: reads the results page, moves tracked positions, adds untracked ones, skips noise', { skip: !gmailPort && 'needs openssl' }, async () => {
+    await setStore({
+      positions: [{ id: 'acme', company: 'Acme', title: 'Frontend Engineer', status: 'applied', watch: false, signals: [], updatedAt: 1, url: 'https://careers.acme-e2e.com/1' }],
+      mail: { lastCheck: 0, seenIds: [] },
+      settings: { ...(await getStore('settings')), mailLookbackDays: 30, gmailAccount: '' },
+    });
+    const page = await extPage('tracker.html');
+    const scan = async () => {
+      await page.evaluate(() => (document.getElementById('scan-status').textContent = ''));
+      await page.click('#scan-gmail');
+      await page.waitForFunction(() => document.getElementById('scan-status').textContent, { timeout: 60000 });
+      return page.$eval('#scan-status', (e) => e.textContent);
+    };
+    assert.equal(await scan(), 'Gmail: 5 applications added or updated.', 'the newsletter means nothing');
+
+    const positions = await getStore('positions');
+    const by = (company) => positions.find((p) => p.company === company);
+    assert.equal(by('Acme').status, 'interview', 'a reply moved the tracked position; your own address in the thread is not the sender');
+    assert.equal(by('Kobre & Kim').title, 'AI Engineer', 'company and title from the preview');
+    const nw = by('Northwind Labs');
+    assert.equal(nw.title, 'Data Analyst', 'from page 2');
+    assert.equal(nw.appliedOn, '2026-11-20', 'applied on the date in the message id');
+    assert.equal(nw.status, 'rejected', 'the later rejection moved the new position (oldest first)');
+    assert.equal(by('Contoso').status, 'applied');
+    assert.equal(positions.length, 4);
+    assert.ok(!JSON.stringify(positions).includes('move forward with other'), 'the email text is not stored');
+    assert.ok(gmailPaths.some((p) => p.startsWith('/mail/u/0/')), 'opened Gmail');
+    assert.equal((await browser.pages()).filter((p) => p.url().includes('mail.google.com')).length, 0, 'the Gmail tab was closed');
+
+    assert.equal(await scan(), 'Gmail: nothing new.', 'a second scan skips rows already seen');
+    assert.equal((await getStore('positions')).length, 4, 'no duplicates');
+    await page.close();
   });
 });
 

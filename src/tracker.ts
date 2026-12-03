@@ -1,7 +1,7 @@
 import { get, set, addPosition, updatePosition, markSeen, addTodo, toggleTodo, removeTodo, deletePosition } from './storage.js';
 import { parseCsv, importRows, toCsv } from './csv.js';
 import { newPosition, newSignal, safeUrl, skillTodos, originPattern, watchedOrigins, needsFollowUp, NEEDS_ACCESS, FOLLOW_UP } from './jobs.js'; // safeUrl also guards rendered links
-import { classifyEmail, matchPosition, cleanEmail, worthSuggesting, MEANING } from './mail.js';
+import { classifyEmail, matchPosition, cleanEmail, worthSuggesting, MEANING, GMAIL_ORIGIN } from './mail.js';
 import { stats } from './stats.js';
 import { el, $, ago } from './dom.js';
 import { STATUSES, STATUS_LABEL, type Position, type Status, type Todo } from './types.js';
@@ -330,7 +330,7 @@ async function renderAccess() {
 
 /** Gives back access to sites no watched posting needs any more. */
 async function releaseUnused() {
-  const needed = new Set(watchedOrigins(await get('positions')));
+  const needed = new Set([...watchedOrigins(await get('positions')), GMAIL_ORIGIN]); // Gmail access is for the scan
   const { origins = [] } = await chrome.permissions.getAll();
   const unused = origins.filter((o) => !needed.has(o));
   if (unused.length) await chrome.permissions.remove({ origins: unused });
@@ -394,6 +394,28 @@ $<HTMLFormElement>('mail-form').onsubmit = async (e) => {
   };
   $('mail-result').replaceChildren(
     el('span', { textContent: `Looks like ${MEANING[c.status]}${match ? '' : '. Which position is it about?'}` }), select, apply);
+};
+
+const SCAN_ERRORS: Record<string, string> = {
+  'busy': 'A Gmail scan is already running.',
+  'no-access': 'Gmail access was not allowed, so nothing was scanned.',
+  'not-signed-in': 'Sign in to Gmail in this browser, then scan again.',
+  'unreadable': "Couldn't read the Gmail page. Open Gmail once in this browser, then scan again.",
+};
+
+$('scan-gmail').onclick = async () => {
+  const b = $<HTMLButtonElement>('scan-gmail');
+  // The prompt needs the click's user gesture, so it's the first await.
+  if (!(await chrome.permissions.request({ origins: [GMAIL_ORIGIN] }))) return void ($('scan-status').textContent = SCAN_ERRORS['no-access']);
+  b.disabled = true;
+  b.textContent = 'Scanning Gmail…';
+  $('scan-status').textContent = '';
+  const r = await chrome.runtime.sendMessage({ type: 'scan-gmail' }).catch(() => ({ error: 'unreadable' }));
+  b.disabled = false;
+  b.textContent = 'Scan Gmail';
+  $('scan-status').textContent = typeof r === 'number'
+    ? (r ? `Gmail: ${r} application${r === 1 ? '' : 's'} added or updated.` : 'Gmail: nothing new.')
+    : SCAN_ERRORS[r?.error] ?? SCAN_ERRORS.unreadable;
 };
 
 $('check-now').onclick = async () => {

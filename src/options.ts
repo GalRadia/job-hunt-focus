@@ -2,6 +2,7 @@ import { get, set } from './storage.js';
 import { cleanDomain } from './rules.js';
 import { $, el } from './dom.js';
 import { LIMITS, clamp } from './types.js';
+import { cleanEmail } from './mail.js';
 import { toBackup, parseBackup, BACKUP_KEYS, MAX_BACKUP_BYTES, type BackupData } from './backup.js';
 
 const lines = (id: string) => [...new Set($<HTMLTextAreaElement>(id).value.split('\n').map(cleanDomain).filter(Boolean))];
@@ -16,8 +17,8 @@ async function load(): Promise<void> {
   $<HTMLInputElement>('dailyGoal').value = String(s.dailyGoal);
   $<HTMLInputElement>('watchEveryMin').value = String(s.watchEveryMin);
   $<HTMLInputElement>('followUpDays').value = String(s.followUpDays);
-  $<HTMLInputElement>('mailEveryMin').value = String(s.mailEveryMin);
-  await renderGmail();
+  $<HTMLInputElement>('gmailAccount').value = s.gmailAccount;
+  $<HTMLInputElement>('mailLookbackDays').value = String(s.mailLookbackDays);
 }
 
 $<HTMLFormElement>('form').onsubmit = async (e) => {
@@ -32,7 +33,7 @@ $<HTMLFormElement>('form').onsubmit = async (e) => {
     dailyGoal: num('dailyGoal'),
     watchEveryMin: num('watchEveryMin'),
     followUpDays: num('followUpDays'),
-    mailEveryMin: num('mailEveryMin'),
+    mailLookbackDays: num('mailLookbackDays'),
   });
   await load(); // show the cleaned-up domains
   $('saved').hidden = false;
@@ -41,52 +42,14 @@ $<HTMLFormElement>('form').onsubmit = async (e) => {
 
 // ---------- Gmail ----------
 
-// Shown only in builds with the Gmail setup: the identity permission and a real OAuth client ID (README, "Gmail setup").
-const clientId = chrome.runtime.getManifest().oauth2?.client_id ?? '';
-$('gmail').hidden = !chrome.identity || !clientId || clientId.startsWith('REPLACE_WITH');
-
-const gmailStatus = (text: string) => ($('gmail-status').textContent = text);
-
-// Below the Save button, so it saves on its own.
-$<HTMLInputElement>('mailEveryMin').onchange = async () => {
-  await set('settings', { ...(await get('settings')), mailEveryMin: num('mailEveryMin') });
+// Below the Save button, so these save on their own.
+$<HTMLInputElement>('mailLookbackDays').onchange = async () => {
+  await set('settings', { ...(await get('settings')), mailLookbackDays: num('mailLookbackDays') });
 };
-
-async function renderGmail() {
-  const [{ mailOn }, mail] = await Promise.all([get('settings'), get('mail')]);
-  $('gmail-connect').hidden = mailOn;
-  $('gmail-disconnect').hidden = !mailOn;
-  if (!$('gmail-status').textContent) {
-    gmailStatus(mailOn ? (mail.lastCheck ? `Connected. Last checked ${new Date(mail.lastCheck).toLocaleString()}.` : 'Connected.') : '');
-  }
-}
-
-$('gmail-connect').onclick = async () => {
-  gmailStatus('Connecting…');
-  try {
-    if (!(await chrome.identity.getAuthToken({ interactive: true })).token) throw new Error('no token');
-  } catch {
-    return void gmailStatus("Couldn't connect. Sign in to Chrome with your Google account and allow access, then try again.");
-  }
-  await set('settings', { ...(await get('settings')), mailOn: true });
-  gmailStatus('Connected. Checking your recent mail…');
-  const n = await chrome.runtime.sendMessage({ type: 'check-mail' });
-  gmailStatus(typeof n !== 'number' ? 'Connected.' : n ? `Connected. Found ${n} update${n === 1 ? '' : 's'}; see the tracker.` : 'Connected. No new replies right now.');
-  await renderGmail();
-};
-
-$('gmail-disconnect').onclick = async () => {
-  await set('settings', { ...(await get('settings')), mailOn: false });
-  try {
-    const { token } = await chrome.identity.getAuthToken({ interactive: false });
-    if (token) {
-      await chrome.identity.removeCachedAuthToken({ token });
-      // Withdraw the access at Google too. no-cors: the request is sent; its answer isn't needed.
-      await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: 'POST', mode: 'no-cors' });
-    }
-  } catch { /* already disconnected */ }
-  gmailStatus('Disconnected.');
-  await renderGmail();
+$<HTMLInputElement>('gmailAccount').onchange = async () => {
+  const gmailAccount = cleanEmail($<HTMLInputElement>('gmailAccount').value);
+  $<HTMLInputElement>('gmailAccount').value = gmailAccount;
+  await set('settings', { ...(await get('settings')), gmailAccount });
 };
 
 // ---------- backup ----------

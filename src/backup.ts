@@ -1,4 +1,4 @@
-import { DEFAULTS, LIMITS, STATUSES, clamp, type Store, type Settings, type Position, type Todo, type Session, type Signal } from './types.js';
+import { DEFAULTS, LIMITS, MAX_SEEN, STATUSES, clamp, type Store, type Settings, type Position, type Todo, type Session, type Signal } from './types.js';
 import { safeUrl } from './jobs.js';
 import { cleanEmail } from './mail.js';
 import { cleanDomain } from './rules.js';
@@ -26,7 +26,7 @@ function settings(v: unknown): Settings {
   const o = obj(v) ?? {};
   const s = structuredClone(DEFAULTS.settings);
   if (o.mode === 'blocklist' || o.mode === 'allowlist') s.mode = o.mode;
-  if (typeof o.mailOn === 'boolean') s.mailOn = o.mailOn;
+  if (typeof o.gmailAccount === 'string') s.gmailAccount = cleanEmail(o.gmailAccount.slice(0, 320));
   for (const k of ['blocklist', 'allowlist'] as const) {
     if (Array.isArray(o[k])) s[k] = [...new Set(list(o[k], 500).map((d) => cleanDomain(str(d, 300) ?? '')).filter(Boolean))];
   }
@@ -136,7 +136,7 @@ export function parseBackup(text: string): ParsedBackup {
     history: history(d.history),
     mail: {
       lastCheck: num(obj(d.mail)?.lastCheck) ?? 0,
-      seenIds: list(obj(d.mail)?.seenIds, 300).map((x) => str(x, 100)).filter((x): x is string => !!x),
+      seenIds: list(obj(d.mail)?.seenIds, MAX_SEEN).map((x) => str(x, 200)).filter((x): x is string => !!x),
     },
   };
   return {

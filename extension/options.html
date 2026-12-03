@@ -35,17 +35,15 @@
       <button class="primary">Save settings</button>
       <span id="saved" class="muted" role="status" hidden>Settings saved</span>
     </div>
-    <section id="gmail" class="field divided" hidden>
-      <span>Replies from Gmail</span>
-      <small>Looks for replies from the companies you applied to and suggests the matching status, like an interview invitation, a rejection or an offer.
-        Only the sender, subject and a short preview of those emails are read, on your computer. Nothing is kept except the suggested update, and a status only changes when you apply it.</small>
-      <div class="actions">
-        <button type="button" id="gmail-connect" class="primary">Connect Gmail</button>
-        <button type="button" id="gmail-disconnect" hidden>Disconnect</button>
-        <span id="gmail-status" class="muted" role="status"></span>
-      </div>
-      <label class="field"><span>Check Gmail every (minutes)</span>
-        <input id="mailEveryMin" type="number" min="30" max="1440" step="30" style="max-width: 180px">
+    <section id="gmail" class="field divided">
+      <span>Scan Gmail</span>
+      <small>The tracker's Scan Gmail button searches the Gmail you're signed in to in this browser, in a background tab, for replies from the companies you applied to and for application confirmations. A reply moves the position forward, or to Rejected; a confirmation for an application you haven't tracked yet adds it as Applied.
+        Only the sender, subject, preview and date shown in the results are read, on your computer. Nothing is kept except the company, the job title and a one-line note of what changed.</small>
+      <label class="field"><span>Gmail account (if you're signed in to several)</span>
+        <input id="gmailAccount" type="email" placeholder="Leave empty for your first account" autocomplete="off" style="max-width: 320px">
+      </label>
+      <label class="field"><span>Look back over the last (days)</span>
+        <input id="mailLookbackDays" type="number" min="7" max="180" step="1" style="max-width: 180px">
       </label>
     </section>
     <section class="field divided">

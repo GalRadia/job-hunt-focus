@@ -1,9 +1,11 @@
-import { get, set, addJobFromTab, markSeen, updatePosition } from './storage.js';
+import { get, set, addJobFromTab, addPosition, markSeen, updatePosition } from './storage.js';
 import { buildRules, RULE_ID } from './rules.js';
 import { minutesLeft } from './dom.js';
-import { htmlToLines, isClosed, isPublicWebUrl, newSignal, originPattern, MAX_HTML, NEEDS_ACCESS } from './jobs.js';
-import { emailUpdate, gmailQuery } from './mail.js';
-import type { Phase, Timer } from './types.js';
+import { htmlToLines, isClosed, isPublicWebUrl, newPosition, newSignal, originPattern, MAX_HTML, NEEDS_ACCESS } from './jobs.js';
+import { emailUpdate, gmailQuery, jobFromEmail, GMAIL_ORIGIN } from './mail.js';
+import { readGmailRows, type GmailRead } from './gmailpage.js';
+import { dayKey } from './streak.js';
+import { MAX_SEEN, type Phase, type Timer } from './types.js';
 
 const IDLE: Timer = { phase: 'idle', endsAt: 0 };
 
@@ -141,60 +143,82 @@ async function checkPostings(): Promise<number> {
   }
 }
 
-// ---------- Gmail replies ----------
+// ---------- Gmail scan ----------
 
-let mailing = false;
-const DAY = 86_400_000;
+let scanning = false;
+export type ScanResult = number | { error: 'busy' | 'no-access' | 'not-signed-in' | 'unreadable' };
 
-/** Looks for recent replies from the companies you applied to and adds a suggested update to the matching
- *  position. Reads only sender, subject and Gmail's short snippet; stores only the one-line update. */
-async function checkMail(): Promise<number> {
-  const { mailOn } = await get('settings');
-  if (!mailOn || mailing || !chrome.identity) return 0; // builds without the Gmail setup have no identity API
-  mailing = true;
+/** Opens a Gmail search for the last `mailLookbackDays` days in a background tab (the account signed in to Gmail in
+ *  this browser, or `settings.gmailAccount`), reads the result rows, and closes the tab. A reply moves the matching
+ *  position forward (or to Rejected); a confirmation of an untracked application adds it. Only sender, subject,
+ *  preview and date are read; only the one-line update, the company and title, and the row keys are stored.
+ *  No Google sign-in is involved: it's the user's own Gmail page, with the optional mail.google.com access. */
+async function scanGmail(): Promise<ScanResult> {
+  if (scanning) return { error: 'busy' };
+  if (!(await chrome.permissions.contains({ origins: [GMAIL_ORIGIN] }))) return { error: 'no-access' };
+  scanning = true;
+  let tabId: number | undefined;
   try {
-    const mail = await get('mail');
-    const days = mail.lastCheck ? Math.min(14, Math.ceil((Date.now() - mail.lastCheck) / DAY) + 1) : 14;
-    const q = gmailQuery(await get('positions'), days);
-    if (!q) return 0;
-    let token: string | undefined;
+    const [mail, { mailLookbackDays, gmailAccount }] = await Promise.all([get('mail'), get('settings')]);
+    const q = gmailQuery(mailLookbackDays);
+    // authuser picks a signed-in account by address; Gmail redirects to that account's /mail/u/N/ and keeps the #search
+    const who = gmailAccount ? `?authuser=${encodeURIComponent(gmailAccount)}` : 'u/0/';
+    const tab = await chrome.tabs.create({ url: `https://mail.google.com/mail/${who}#search/${encodeURIComponent(q)}`, active: false });
+    tabId = tab.id!;
+    await waitForLoad(tabId);
+    let read: GmailRead;
     try {
-      token = (await chrome.identity.getAuthToken({ interactive: false })).token;
+      const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: readGmailRows, args: [5] });
+      read = (res?.result as GmailRead | undefined) ?? { error: 'unreadable' };
     } catch {
-      return 0; // not connected, or access was withdrawn: Settings shows how to reconnect
+      read = { error: 'not-signed-in' }; // redirected to Google's sign-in page, which the extension can't read
     }
-    if (!token) return 0;
-    const api = (path: string) => fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
-      headers: { Authorization: `Bearer ${token}` }, credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000),
-    });
-    const res = await api(`messages?maxResults=25&q=${encodeURIComponent(q)}`);
-    if (res.status === 401) await chrome.identity.removeCachedAuthToken({ token }); // expired: next run gets a fresh one
-    if (!res.ok) return 0;
-    const listed: unknown = (await res.json())?.messages;
-    const ids = (Array.isArray(listed) ? listed : []).map((m) => m?.id).filter((id): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id));
-    const fresh = ids.filter((id) => !mail.seenIds.includes(id));
-    let found = 0;
-    for (const id of fresh) {
-      const r = await api(`messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject`);
-      if (!r.ok) continue;
-      const m = await r.json();
-      const headers: unknown[] = Array.isArray(m?.payload?.headers) ? m.payload.headers : [];
-      const header = (name: string) => {
-        const h = headers.find((x) => typeof x === 'object' && x !== null && String((x as { name?: unknown }).name).toLowerCase() === name);
-        return String((h as { value?: unknown } | undefined)?.value ?? '').slice(0, 1000);
-      };
-      const snippet = htmlToLines(String(m?.snippet ?? '').slice(0, 2000)).join(' '); // snippets come HTML-escaped
-      const u = emailUpdate({ from: header('from'), subject: header('subject'), text: snippet }, await get('positions'));
-      if (!u) continue;
-      await updatePosition(u.position.id, {}, { ...newSignal('email', u.text, true), suggest: u.suggest });
-      notify(`Update from ${u.position.company || u.position.title}`, u.text, `pos:${u.position.id}`);
-      found++;
+    if ('error' in read) return read;
+    const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+    const rows = (Array.isArray(read.rows) ? read.rows : []).slice(0, 500).map((r) => ({
+      key: str(r?.key, 200), from: str(r?.from, 400), subject: str(r?.subject, 400), text: str(r?.snippet, 1000),
+      time: typeof r?.time === 'number' && r.time > 0 && r.time <= Date.now() + 86_400_000 ? r.time : Date.now(),
+    }));
+    const fresh = rows.filter((r) => r.key && !mail.seenIds.includes(r.key));
+    const notes: [title: string, text: string, id: string][] = [];
+    for (const row of [...fresh].reverse()) { // oldest first: a confirmation adds the position a later rejection moves
+      const positions = await get('positions');
+      const u = emailUpdate(row, positions);
+      if (u) {
+        await updatePosition(u.position.id, { status: u.status }, newSignal('email', u.text, true));
+        notes.push([`Update from ${u.position.company || u.position.title}`, u.text, `pos:${u.position.id}`]);
+        continue;
+      }
+      const job = jobFromEmail(row, positions);
+      if (!job) continue;
+      const p = newPosition({
+        company: job.company, title: job.title, status: job.status, watch: false, // no posting url to watch
+        // a confirmation's date is the application's; a first-seen rejection or invitation doesn't say when you applied
+        appliedOn: job.status === 'applied' ? dayKey(new Date(row.time)) : undefined, signals: [newSignal('email', job.text, true)],
+      });
+      await addPosition(p);
+      notes.push([`Now tracking ${p.company}`, job.text, `pos:${p.id}`]);
     }
-    await set('mail', { lastCheck: Date.now(), seenIds: [...fresh, ...mail.seenIds].slice(0, 300) });
-    return found;
+    await set('mail', { lastCheck: Date.now(), seenIds: [...fresh.map((r) => r.key), ...mail.seenIds].slice(0, MAX_SEEN) });
+    // A first look back over a month can find many: one summary instead of a pile of notifications.
+    if (notes.length > 3) notify('Updates from Gmail', `${notes.length} applications were added or updated. Open the tracker to see them.`, 'mail-updates');
+    else for (const n of notes) notify(...n);
+    return notes.length;
   } finally {
-    mailing = false;
+    scanning = false;
+    if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => {});
   }
+}
+
+/** Resolves when the tab has finished loading (or after 30 s; the page reader then waits for Gmail itself). */
+function waitForLoad(tabId: number): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => { chrome.tabs.onUpdated.removeListener(listener); clearTimeout(timer); resolve(); };
+    const listener = (id: number, info: chrome.tabs.OnUpdatedInfo) => { if (id === tabId && info.status === 'complete') done(); };
+    const timer = setTimeout(done, 30_000);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => t.status === 'complete' && done(), done);
+  });
 }
 
 // ---------- interview reminders ----------
@@ -229,16 +253,10 @@ async function remindInterview(alarm: string) {
     `${p.title}${p.company ? ` at ${p.company}` : ''}`, `pos:${p.id}`);
 }
 
-async function ensureMailAlarm() {
-  const { mailOn, mailEveryMin } = await get('settings');
-  if (!mailOn) return void (await chrome.alarms.clear('mail-check'));
-  const a = await chrome.alarms.get('mail-check');
-  if (a?.periodInMinutes !== mailEveryMin) await chrome.alarms.create('mail-check', { periodInMinutes: mailEveryMin, delayInMinutes: 1 });
-}
-
-/** Every alarm that isn't the timer's: posting checks, Gmail checks, interview reminders. */
+/** Every alarm that isn't the timer's: posting checks and interview reminders. */
 async function ensureAlarms() {
-  await Promise.all([ensureWatchAlarm(), ensureMailAlarm(), ensureInterviewAlarms()]);
+  await chrome.alarms.clear('mail-check'); // left by 0.4 builds, which checked Gmail through its API
+  await Promise.all([ensureWatchAlarm(), ensureInterviewAlarms()]);
 }
 
 async function saveTab(tab: chrome.tabs.Tab) {
@@ -252,7 +270,6 @@ async function saveTab(tab: chrome.tabs.Tab) {
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'tick') return updateBadge();
   if (alarm.name === 'watch-check') return void checkPostings();
-  if (alarm.name === 'mail-check') return void checkMail();
   if (alarm.name.startsWith('interview-')) return remindInterview(alarm.name);
   if (alarm.name !== 'phase-end') return;
   const t = await get('timer');
@@ -272,7 +289,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     msg?.type === 'start' ? startPhase('focus')
     : msg?.type === 'stop' ? setTimer(IDLE)
     : msg?.type === 'check-postings' ? checkPostings()
-    : msg?.type === 'check-mail' ? checkMail()
+    : msg?.type === 'scan-gmail' ? scanGmail()
     : null;
   if (!job) return false;
   job.then((r) => sendResponse(r ?? true), (e) => sendResponse({ error: String(e) }));
@@ -292,10 +309,14 @@ chrome.storage.onChanged.addListener(async (changes) => {
   if (changes.positions) await ensureInterviewAlarms();
   if (!changes.settings) return;
   await applyBlocking((await get('timer')).phase === 'focus');
-  await Promise.all([ensureWatchAlarm(), ensureMailAlarm()]);
+  await ensureWatchAlarm();
 });
 
 chrome.notifications.onClicked.addListener(async (id) => {
+  if (id === 'mail-updates') {
+    chrome.notifications.clear(id);
+    return void (await chrome.tabs.create({ url: chrome.runtime.getURL('tracker.html') }));
+  }
   if (!id.startsWith('pos:')) return;
   chrome.notifications.clear(id);
   await chrome.tabs.create({ url: chrome.runtime.getURL('tracker.html') });

@@ -54,9 +54,10 @@ export interface Settings {
   breakMin: number;
   dailyGoal: number;
   watchEveryMin: number;
-  /** check Gmail for replies (needs the Gmail connection in Settings) */
-  mailOn: boolean;
-  mailEveryMin: number;
+  /** the Gmail address to scan when the browser is signed in to several ('' = the first) */
+  gmailAccount: string;
+  /** how many days back a Gmail scan searches */
+  mailLookbackDays: number;
   /** an Applied position with no news for this many days gets a follow-up nudge */
   followUpDays: number;
 }
@@ -67,9 +68,12 @@ export const LIMITS = {
   breakMin: [1, 120],
   dailyGoal: [1, 50],
   watchEveryMin: [30, 1440],
-  mailEveryMin: [30, 1440],
+  mailLookbackDays: [7, 180],
   followUpDays: [2, 60],
 } as const satisfies Partial<Record<keyof Settings, readonly [number, number]>>;
+
+/** Gmail result rows remembered as checked: more than one scan reads (500). */
+export const MAX_SEEN = 1000;
 
 export function clamp(n: number, [min, max]: readonly [number, number]): number {
   return Math.min(max, Math.max(min, Math.round(n) || min));
@@ -83,7 +87,7 @@ export interface Store {
   positions: Position[];
   /** completed todos + positions moved to Applied, per local day, key YYYY-MM-DD */
   history: Record<string, number>;
-  /** Gmail check state: message ids already looked at, newest first (max 300) */
+  /** Gmail scan state: keys (thread + date) of result rows already looked at, newest first (max MAX_SEEN) */
   mail: { lastCheck: number; seenIds: string[] };
 }
 
@@ -99,8 +103,8 @@ export const DEFAULTS: Store = {
     breakMin: 5,
     dailyGoal: 5,
     watchEveryMin: 180,
-    mailOn: false,
-    mailEveryMin: 120,
+    gmailAccount: '',
+    mailLookbackDays: 30,
     followUpDays: 7,
   },
   timer: { phase: 'idle', endsAt: 0 },
